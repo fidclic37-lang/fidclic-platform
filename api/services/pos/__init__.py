@@ -11,7 +11,8 @@ from services.pos.base import PosError  # noqa: F401
 def adapters():
     """Every plug FidClic knows, by name."""
     from services.pos.square import SquareAdapter
-    return {"square": SquareAdapter}
+    from services.pos.sumup import SumUpAdapter
+    return {"square": SquareAdapter, "sumup": SumUpAdapter}
 
 
 def get(name: str):

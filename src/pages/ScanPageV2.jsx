@@ -13,6 +13,7 @@ import { useBranch } from '../contexts/BranchContext';
 import { useAuth } from '../contexts/AuthContext';
 import DecimalInput from '../components/DecimalInput';
 import CardReaddModal from '../components/CardReaddModal';
+import SoloPay from '../components/SoloPay';
 import { walletHelp, WALLET_NAMES } from '../lib/walletHelp';
 import { canSwitchStore } from '../lib/storeSwitch';
 import InstallPwaPrompt from '../components/InstallPwaPrompt';
@@ -1287,6 +1288,19 @@ const ScanPage = () => {
     } finally { setLoading(false); }
   };
 
+  // « Payer sur le terminal » (SumUp Solo): the server wrote the visit once the card paid
+  const onSoloPaid = (data, payment) => {
+    if (!card) return;
+    const paperN = paperOn ? parseInt(paperStamps || '0', 10) || 0 : 0;
+    setScanResult(data);
+    setRecorded({ amount: Number(payment?.net || 0), lines, applied: chosen ? chosen.title : '', paper: paperN, data, solo: true });
+    const failed = data.applied && data.applied.ok === false;
+    setStatus(failed ? { type: 'info', message: `Récompense non appliquée : ${data.applied.error}` } : null);
+    resetVisit();
+    setStep('items');
+    ownerAPI.scanCard(card.customer.barcode_id).then(({ data: d2 }) => setCard(d2)).catch(() => {});
+  };
+
   const money = (n) => `${Number(n || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
   // The owner's phone (user, 2026-10-15: « mobile mein ekdm easy, especially
   // for scanning »): the camera fits the screen, the client is one line, the
@@ -1498,6 +1512,9 @@ const ScanPage = () => {
               <p className="flex items-center gap-2 text-[16px] font-bold text-[#0B1C3F]">
                 <CheckCircle2 size={18} className="text-[#10B981]" /> Visite enregistrée
               </p>
+              {recorded.solo && (
+                <p className="mt-1 text-[13px] text-[#0F7A45]" data-testid="solo-paid">Payé {money(recorded.amount)} sur le terminal SumUp</p>
+              )}
               {recorded.data?.next_visit_reward && (
                 <p className="mt-3 flex items-start gap-2 rounded-xl border border-[#FBD38D] bg-[#FFF7E8] px-3.5 py-3 text-[14px] font-semibold text-[#92400E]"
                    data-testid="next-visit-reward">
@@ -1738,6 +1755,10 @@ const ScanPage = () => {
                 {discount > 0 && !manual && <span className="block text-[12.5px] text-[#0F7A45]">{money(linesTotal)} − {money(discount)} d'offre appliquée</span>}
               </span>
             </div>
+
+            <SoloPay card={card} apply={apply} chosen={chosen} lines={lines} manual={manual} amountPaid={amountPaid}
+                     persons={persons} paper={paperOn ? parseInt(paperStamps || '0', 10) || 0 : 0} branchId={branchId}
+                     onPaid={onSoloPaid} blocked={loading || !!typedAmountError} />
 
             <div className="mt-5 hidden gap-3 sm:flex">
               <button type="button" onClick={() => { setStatus(null); setStep('items'); }} disabled={loading}
