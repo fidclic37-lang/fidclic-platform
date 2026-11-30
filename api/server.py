@@ -2556,9 +2556,13 @@ def _issue_session(response: Response, user: Dict[str, Any], request: Request = 
             {"$set": {"meta.sid": sid, "meta.browser": s.get("browser"), "meta.os": s.get("os"), "meta.place": where}})
     except Exception as _e:
         print(f"session not recorded (non-fatal): {_e}")
+    # A shop the super admin created: the login itself says « CGU pending »,
+    # so its owner is blocked from the first request, whatever the 30 s list
+    # of flagged owners (features/onboarding.terms_pending) still holds.
     access_token = create_access_token(
         data={"sub": user["email"], "role": user["role"], "tenant_id": user.get("tenant_id"),
-              **({"sid": sid} if sid else {})}
+              **({"sid": sid} if sid else {}),
+              **({"terms": 1} if user.get("must_accept_terms") and not user.get("terms_accepted_at") else {})}
     )
     response.set_cookie(
         key="access_token",
@@ -2863,7 +2867,7 @@ def login_2fa(req: TwoFactorLogin, response: Response, request: Request = None):
 CAISSE_SESSION_DAYS = 180
 
 
-def _slide_session(response: Response, token_data: TokenData) -> Dict[str, Any]:
+def _slide_session(response: Response, token_data: TokenData, terms: bool = False) -> Dict[str, Any]:
     """Hand back a token good for another month, and refresh the cookie with
     it. Same session: the `sid` is carried over, so « Déconnecter » still ends
     this device and nothing about revocation changes."""
@@ -2882,7 +2886,8 @@ def _slide_session(response: Response, token_data: TokenData) -> Dict[str, Any]:
         except Exception:
             life, caisse = None, False
         fresh = create_access_token(data={"sub": token_data.email, "role": token_data.role,
-                                          "tenant_id": token_data.tenant_id, "sid": token_data.sid},
+                                          "tenant_id": token_data.tenant_id, "sid": token_data.sid,
+                                          **({"terms": 1} if terms else {})},
                                     expires_delta=life)
     except Exception as _e:
         print(f"session not slid (non-fatal): {_e}")
@@ -2912,6 +2917,11 @@ def get_me(token_data: TokenData = Depends(get_current_user_data), response: Res
     (lib/api.renewView). Sliding it here would quietly make it permanent."""
     user = db.users.find_one({"email": token_data.email}) or {}
     tenant = db.tenants.find_one({"id": token_data.tenant_id}) if token_data.tenant_id else None
+    # A shop the super admin created: its owner accepts the CGU / DPA on
+    # the first login (features/onboarding.accept_terms). Never for the
+    # super admin's « Accéder au compte » view — they cannot consent.
+    needs_terms = bool(user.get("must_accept_terms") and not user.get("terms_accepted_at")
+                       and not getattr(token_data, "view_by", None))
     return {
         "email": token_data.email,
         "role": token_data.role,
@@ -2921,11 +2931,7 @@ def get_me(token_data: TokenData = Depends(get_current_user_data), response: Res
         "auth_provider": user.get("auth_provider") or "password",
         "has_password": bool(user.get("hashed_password")),
         "terms_accepted": bool(user.get("terms_accepted_at")),
-        # A shop the super admin created: its owner accepts the CGU / DPA on
-        # the first login (features/onboarding.accept_terms). Never for the
-        # super admin's « Accéder au compte » view — they cannot consent.
-        "needs_terms": bool(user.get("must_accept_terms") and not user.get("terms_accepted_at")
-                            and not getattr(token_data, "view_by", None)),
+        "needs_terms": needs_terms,
         "onboarding_status": (tenant or {}).get("onboarding_status", "done"),
         "tenant_name": (tenant or {}).get("name"),
         "tenant_slug": (tenant or {}).get("slug"),
@@ -2941,7 +2947,7 @@ def get_me(token_data: TokenData = Depends(get_current_user_data), response: Res
         # Team accounts: which establishments they cover, and whether that is
         # all of them ("all") or some ("partial" — data pages not open yet).
         **_team_identity(user),
-        **_slide_session(response, token_data),
+        **_slide_session(response, token_data, terms=needs_terms),
     }
 
 

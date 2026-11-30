@@ -186,21 +186,26 @@ def terms_cache_clear() -> None:
     _terms_cache.update(until=None, emails=set())
 
 
-def terms_pending(email: str) -> bool:
+def terms_pending(email: str, sure: bool = False) -> bool:
     """auth.py asks this on every owner request. The flagged owners are few
     (a shop just created by the super admin): their e-mails are read once
     every 30 s; only a flagged one costs a read, so accepting opens the app
-    at once on every server, not 30 s later."""
+    at once on every server, not 30 s later.
+
+    `sure`: the token itself says « CGU pending » (set at login while the
+    flag is on): the owner is read at once, so a shop created after the list
+    was read is still blocked (CI 2026-11-30)."""
     if _db is None or not email:
         return False
-    if not _terms_cache["until"] or _terms_cache["until"] < _now():
-        try:
-            emails = {u["email"] for u in _db.users.find({"must_accept_terms": True}, {"_id": 0, "email": 1}) if u.get("email")}
-        except Exception:                          # noqa: BLE001 — never lock everyone out on a read error
+    if not sure:
+        if not _terms_cache["until"] or _terms_cache["until"] < _now():
+            try:
+                emails = {u["email"] for u in _db.users.find({"must_accept_terms": True}, {"_id": 0, "email": 1}) if u.get("email")}
+            except Exception:                      # noqa: BLE001 — never lock everyone out on a read error
+                return False
+            _terms_cache.update(until=_now() + TERMS_TTL, emails=emails)
+        if email not in _terms_cache["emails"]:
             return False
-        _terms_cache.update(until=_now() + TERMS_TTL, emails=emails)
-    if email not in _terms_cache["emails"]:
-        return False
     u = _db.users.find_one({"email": email}, {"_id": 0, "must_accept_terms": 1, "terms_accepted_at": 1}) or {}
     return bool(u.get("must_accept_terms") and not u.get("terms_accepted_at"))
 

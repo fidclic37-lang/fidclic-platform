@@ -201,7 +201,7 @@ async def get_current_user_data(request: Request) -> TokenData:
         # admin's « Accéder au compte » nor the shop's team accounts.
         if (not view_by and role == "business_owner" and _terms_check is not None
                 and not request.url.path.startswith(TERMS_OPEN) and request.url.path not in TERMS_OPEN_EXACT
-                and _terms_check(email)):
+                and _terms_check(email, bool(payload.get("terms")))):
             raise HTTPException(status_code=403, detail=TERMS_REQUIRED)
         return TokenData(email=email, role=role, tenant_id=tenant_id, sid=sid, view_by=view_by,
                          view_only=bool(payload.get("view_only")))

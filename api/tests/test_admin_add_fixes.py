@@ -125,6 +125,25 @@ def main():
     check("a flag set later (start-up migration) is enforced once the cache is read again",
           http("GET", "/api/owner/card-template", F).status_code == 403)
 
+    # CI 2026-11-30: the 30 s list of flagged owners was read just before the
+    # shop was created, so the brand-new owner was not in it and walked in.
+    # The login itself must carry « CGU pending », whatever the list says.
+    http("GET", "/api/owner/card-template", SIGN)            # the list is fresh and warm
+    create(owner_email="fresh@cgu.fr")
+    N = owner_session("fresh@cgu.fr")
+    check("a shop created while the list is warm: its owner is still blocked at once",
+          http("GET", "/api/owner/card-template", N).status_code == 403)
+    slid = http("GET", "/api/auth/me", N).json().get("access_token")
+    check("/me hands back a renewed token", bool(slid))
+    N2 = {"Authorization": "Bearer " + slid}
+    check("… and the renewed token is blocked too", http("GET", "/api/owner/card-template", N2).status_code == 403)
+    check("accepting with it → 200", http("POST", "/api/onboarding/accept-terms", N2, json={"accepted": True}).status_code == 200)
+    check("… opens both tokens at once", http("GET", "/api/owner/card-template", N).status_code == 200
+          and http("GET", "/api/owner/card-template", N2).status_code == 200)
+    again = http("GET", "/api/auth/me", N2).json().get("access_token")
+    check("the next renewed token no longer says « pending »", bool(again)
+          and not auth.jwt.decode(again, auth._secret(), algorithms=[auth.ALGORITHM]).get("terms"))
+
     print("1 — one e-mail, one business, even in a race")
     before_t, before_u = db.tenants.count_documents({}), db.users.count_documents({"email": "race@shop.fr"})
     real = A._owner_exists
