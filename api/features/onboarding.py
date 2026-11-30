@@ -160,6 +160,47 @@ def _verified_place(body: CompanyDetails) -> Dict[str, Any]:
             "city": tok.get("city") or "", "lat": tok.get("lat"), "lng": tok.get("lng")}
 
 
+def address_fields(place: Dict[str, Any]) -> Dict[str, Any]:
+    """The tenant's address fields from a _verified_place() — step 2 and the
+    super admin's « Ajouter un commerce » write the same ones."""
+    out: Dict[str, Any] = {
+        "address": f"{place['street']}, {place['postcode']} {place['city']}",
+        "postal_code": place["postcode"],
+        "city": place["city"],
+        "country": place["country"],
+        "address_verified": place["kind"],          # "address" (exact) or "city" (street typed)
+    }
+    if place["kind"] == "address" and place.get("lat") is not None:
+        out.update({"lat": place["lat"], "lng": place["lng"], "pin_source": "adresse"})
+    return out
+
+
+class TermsIn(BaseModel):
+    accepted: Optional[bool] = None
+
+
+@router.post("/api/onboarding/accept-terms")
+def accept_terms(body: TermsIn, request: Request,
+                 token_data: TokenData = Depends(require_role(["business_owner"]))):
+    """The CGU / Confidentialité / DPA screen of an owner whose shop the super
+    admin created (users.must_accept_terms): the owner's own consent, kept
+    with its date and version. Never through « Accéder au compte »: the super
+    admin cannot consent for someone else."""
+    import server as core
+    if getattr(token_data, "view_by", None):
+        raise HTTPException(status_code=403, detail="Seul le propriétaire peut accepter les conditions.")
+    if body.accepted is not True:
+        raise HTTPException(status_code=400, detail="Vous devez accepter les Conditions Générales, la Politique de Confidentialité et le DPA")
+    user = _db.users.find_one({"email": token_data.email}) or {}
+    update: Dict[str, Any] = {"must_accept_terms": False}
+    if not user.get("terms_accepted_at"):
+        update.update({"terms_accepted_at": _now(), "terms_version": core.TERMS_VERSION})
+    _db.users.update_one({"email": token_data.email}, {"$set": update})
+    core.log_audit("onboarding.terms_accepted", actor=token_data.email, actor_type="user",
+                   tenant_id=token_data.tenant_id, request=request, meta={"version": core.TERMS_VERSION})
+    return {"ok": True}
+
+
 @router.get("/api/onboarding/address-search")
 def address_search(q: str = "", country: str = "FR", kind: str = "address",
                    token_data: TokenData = Depends(require_role(["business_owner"]))):
@@ -217,14 +258,8 @@ def complete_company(body: CompanyDetails, request: Request,
         "legal_name": legal_name,
         "sector": body.sector,
         "activity": (body.activity or "").strip() or None,
-        "address": f"{place['street']}, {place['postcode']} {place['city']}",
-        "postal_code": place["postcode"],
-        "city": place["city"],
-        "country": place["country"],
-        "address_verified": place["kind"],          # "address" (exact) or "city" (street typed)
+        **address_fields(place),
     }
-    if place["kind"] == "address" and place.get("lat") is not None:
-        update.update({"lat": place["lat"], "lng": place["lng"], "pin_source": "adresse"})
     if siret:
         update["siret"] = siret
         update["siren"] = siret[:9]

@@ -30,7 +30,7 @@ import hashlib
 import os
 import secrets
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
@@ -66,6 +66,32 @@ def _audit(*args, **kwargs):
 
 def _site_url() -> str:
     return os.getenv("PUBLIC_SITE_URL", "https://app.fidclic.com")
+
+
+INVITE_TTL_DAYS = 7
+MAX_INVITES_PER_HOUR = 5
+
+
+def issue_invite(email: str) -> Optional[str]:
+    """« Créer mon mot de passe » for an owner whose shop the super admin
+    created (features/admin_commerces.py): the same single-use, hashed token
+    as a reset, valid 7 days (a welcome e-mail is not read within 30 min).
+    Every earlier live link of this e-mail dies. Returns the link, or None
+    after MAX_INVITES_PER_HOUR links in the hour (an inbox is not flooded)."""
+    email = (email or "").strip().lower()
+    hour_ago = (_now() - timedelta(hours=1)).isoformat()
+    if _db.password_resets.count_documents({"email": email, "kind": "invite", "created_at": {"$gte": hour_ago}}) >= MAX_INVITES_PER_HOUR:
+        return None
+    _db.password_resets.update_many({"email": email, "used": False}, {"$set": {"used": True, "voided": True}})
+    token = secrets.token_urlsafe(32)
+    _db.password_resets.insert_one({
+        "id": str(uuid4()), "email": email, "kind": "invite",
+        "token_hash": hashlib.sha256(token.encode()).hexdigest(),
+        "used": False,
+        "expires_at": (_now() + timedelta(days=INVITE_TTL_DAYS)).isoformat(),
+        "created_at": _now().isoformat(),
+    })
+    return f"{_site_url()}/creer-mot-de-passe?token={token}"
 
 
 @router.post("/api/auth/forgot-password")
@@ -133,7 +159,8 @@ def reset_password(body: Dict[str, Any]):
     if not row or row.get("used"):
         raise HTTPException(410, "Ce lien a déjà été utilisé ou n'est plus valide — redemandez-en un.")
     if row["expires_at"] < _now().isoformat():
-        raise HTTPException(410, "Ce lien a expiré (30 min) — redemandez-en un.")
+        raise HTTPException(410, "Ce lien a expiré — redemandez-en un." if row.get("kind") == "invite"
+                            else "Ce lien a expiré (30 min) — redemandez-en un.")
 
     from services import password_policy
     password_policy.assert_valid(new)

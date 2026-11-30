@@ -193,6 +193,8 @@ export const onboardingAPI = {
   verifyEmail: (email) => api.post('/onboarding/verify/email', { email }),
   // Step 2: suggestions inside the selected country (services/addresses.py).
   addressSearch: (params) => api.get('/onboarding/address-search', { params }),
+  // A shop the super admin created: the owner's CGU / DPA screen at first login.
+  acceptTerms: () => api.post('/onboarding/accept-terms', { accepted: true }),
 };
 
 // CRM de prospection — FidClic's own sales (super admin + commercials).
@@ -398,6 +400,8 @@ export const adminAPI = {
   commercesExport: (params) => api.get('/admin/commerces/export', { params, responseType: 'blob' }),
   commercesRules: (body) => api.put('/admin/commerces/rules', body),
   addCommerce: (body) => api.post('/admin/commerces', body),
+  commerceAddressSearch: (params) => api.get('/admin/commerces/address-search', { params }),
+  commerceInvite: (id) => api.post(`/admin/commerces/${id}/invite`),
   commerce: (id, params) => api.get(`/admin/commerces/${id}`, { params }),
   commerceStores: (id) => api.get(`/admin/commerces/${id}/stores`),
   editCommerce: (id, body) => api.put(`/admin/commerces/${id}`, body),

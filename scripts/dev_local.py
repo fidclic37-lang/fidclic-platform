@@ -50,9 +50,45 @@ async def spa_fallback(request: Request, call_next):
     return await call_next(request)
 
 
+def _offline_addresses():
+    """E2E_OFFLINE=1 (Playwright): the address search answers from a fixed
+    list instead of the national geocoder, and an e-mail's domain is not
+    looked up (DNS) — the browser tests never depend on the network. The
+    address tokens are signed like real ones; the rules themselves are covered
+    by the API tests (api/tests/test_admin_add_commerce.py)."""
+    from services import addresses as A, email_check
+    email_check.domain_receives_mail = lambda d: None
+    book = [("12 Rue Nationale", "37000", "Tours", 47.3941, 0.6848),
+            ("5 Place Plumereau", "37000", "Tours", 47.3953, 0.6823)]
+
+    def fake(q, kind, limit, country="FR"):
+        if kind == "city":
+            return [A._item("city", country, "", "37000", "Tours", 47.39, 0.69, "Tours 37000")] if "tour" in q.lower() else []
+        return [A._item("address", country, st, pc, city, lat, lng, f"{st} {pc} {city}")
+                for st, pc, city, lat, lng in book if q.lower() in st.lower()][:limit]
+    A._ban = fake
+    A._photon = lambda q, kind, country, limit: fake(q, kind, limit, country)
+
+    # The e-mails stay here: GET /api/__e2e/mails?to=… lets a browser test
+    # open the link an owner receives (« Créer mon mot de passe »).
+    from services import mailer
+    box = []
+
+    def keep(to, subject, html, text=None, to_name=None, reply_to=None):
+        box.append({"to": (to or "").lower(), "subject": subject, "html": html})
+        return {"sent": True, "message_id": f"e2e-{len(box)}"}
+    mailer.send = keep
+
+    @app.get("/api/__e2e/mails")
+    def e2e_mails(to: str = ""):
+        return {"mails": [m for m in box if not to or m["to"] == to.lower()]}
+
+
 if __name__ == "__main__":
     import uvicorn
     port = int(os.environ.get("PORT", "8765"))
     _backfill_seed_addresses()
+    if os.environ.get("E2E_OFFLINE") == "1":
+        _offline_addresses()
     print(f"[dev_local] serving dist/ + api on http://localhost:{port}", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")

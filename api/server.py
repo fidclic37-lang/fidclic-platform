@@ -2904,6 +2904,11 @@ def get_me(token_data: TokenData = Depends(get_current_user_data), response: Res
         "auth_provider": user.get("auth_provider") or "password",
         "has_password": bool(user.get("hashed_password")),
         "terms_accepted": bool(user.get("terms_accepted_at")),
+        # A shop the super admin created: its owner accepts the CGU / DPA on
+        # the first login (features/onboarding.accept_terms). Never for the
+        # super admin's « Accéder au compte » view — they cannot consent.
+        "needs_terms": bool(user.get("must_accept_terms") and not user.get("terms_accepted_at")
+                            and not getattr(token_data, "view_by", None)),
         "onboarding_status": (tenant or {}).get("onboarding_status", "done"),
         "tenant_name": (tenant or {}).get("name"),
         "tenant_slug": (tenant or {}).get("slug"),

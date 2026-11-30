@@ -73,7 +73,10 @@ def _button(href: str, label: str) -> str:
             f'font-weight:bold;padding:12px 22px;border-radius:999px">{label}</a>')
 
 
-def welcome_html(tenant: Dict[str, Any], user: Dict[str, Any]) -> str:
+def welcome_html(tenant: Dict[str, Any], user: Dict[str, Any], set_password_link: Optional[str] = None) -> str:
+    """The owner's welcome. `set_password_link`: the shop was created by the
+    super admin (features/admin_commerces.py) — the owner has no password yet,
+    so the main button is « Créer mon mot de passe » (auth_reset.issue_invite)."""
     app, contact = _app(), _contact()
     first = _e(user.get("first_name")) or "Bonjour"
     shop = _e(tenant.get("name") or "votre commerce")
@@ -91,6 +94,11 @@ def welcome_html(tenant: Dict[str, Any], user: Dict[str, Any]) -> str:
         f'<br><span style="color:{MUTED};font-size:14px">{d}</span></td></tr>'
         for i, (t, d, href) in enumerate(steps, 1))
     trial_end = _date_fr(tenant.get("trial_ends_at"))
+    if set_password_link:
+        first_step = (f'<p style="margin:0 0 10px">L\'équipe FidClic a créé votre compte. Choisissez votre mot de passe pour y accéder '
+                      f'(ce lien est valable 7 jours) :</p><p style="margin:0 0 22px">{_button(_e(set_password_link), "Créer mon mot de passe")}</p>')
+    else:
+        first_step = f'<p style="margin:0 0 22px">{_button(app + "/dashboard", "Accéder à mon espace")}</p>'
     body = f"""
 <h1 style="font-size:22px;margin:0 0 12px">Bienvenue dans la famille FidClic, {first} !</h1>
 <p style="margin:0 0 14px">Toute l'équipe est ravie de vous compter parmi nous. <b>{shop}</b> est prêt à fidéliser
@@ -102,7 +110,7 @@ chiffres clairs pour piloter votre commerce.</p>
 </div>
 <p style="margin:0 0 10px;font-weight:bold">Vos premiers pas</p>
 <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 8px">{steps_html}</table>
-<p style="margin:0 0 22px">{_button(app + "/dashboard", "Accéder à mon espace")}</p>
+{first_step}
 <p style="margin:0 0 6px;font-weight:bold">À garder sous la main</p>
 <ul style="margin:0 0 20px;padding-left:18px;color:{MUTED}">
   <li>Votre espace : <a href="{app}" style="color:{BLUE}">{app.replace("https://", "")}</a> — identifiant : <b>{_e(user.get("email"))}</b></li>
@@ -128,7 +136,8 @@ def admin_html(tenant: Dict[str, Any], user: Dict[str, Any], verified: Optional[
         ("Adresse", tenant.get("address")), ("Pays", tenant.get("country")),
         ("Propriétaire", owner), ("E-mail", user.get("email")), ("Téléphone", tenant.get("phone") or user.get("phone")),
         ("Vérifié par", verified or {"google": "Google", "apple": "Apple"}.get(user.get("auth_provider") or "") or "—"),
-        ("Inscription", "Google" if user.get("auth_provider") == "google" else "Apple" if user.get("auth_provider") == "apple" else "E-mail + mot de passe"),
+        ("Inscription", f"Créé par le super admin ({tenant.get('created_by_admin')})" if tenant.get("created_by_admin")
+         else "Google" if user.get("auth_provider") == "google" else "Apple" if user.get("auth_provider") == "apple" else "E-mail + mot de passe"),
         ("Essai", f"Pro AI, jusqu'au {_date_fr(tenant.get('trial_ends_at'))}"),
     ]
     table = "".join(f'<tr><td style="padding:6px 14px 6px 0;color:{MUTED};white-space:nowrap">{k}</td>'
@@ -141,7 +150,7 @@ def admin_html(tenant: Dict[str, Any], user: Dict[str, Any], verified: Optional[
     return _frame(body)
 
 
-def send_signup_emails(tenant: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+def send_signup_emails(tenant: Dict[str, Any], user: Dict[str, Any], set_password_link: Optional[str] = None) -> Dict[str, Any]:
     from services import mailer
     out: Dict[str, Any] = {}
     verified = ("e-mail" if user.get("email_verified_at") else None) or ("SMS" if user.get("phone_verified_at") else None)
@@ -170,7 +179,7 @@ def send_signup_emails(tenant: Dict[str, Any], user: Dict[str, Any]) -> Dict[str
             to=user["email"],
             to_name=" ".join(x for x in [user.get("first_name"), user.get("last_name")] if x) or None,
             subject="Bienvenue dans la famille FidClic 🎉",
-            html=welcome_html(tenant, user),
+            html=welcome_html(tenant, user, set_password_link),
             reply_to=_contact())
     except Exception as exc:                       # noqa: BLE001
         out["welcome"] = {"sent": False, "reason": str(exc)[:120]}

@@ -1,15 +1,17 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAnchoredMenu } from '../../lib/anchoredMenu';
 import { protectNames } from '../../lib/translator';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Store, Users, Plus, Search, Download, List, LayoutGrid, MapPin, MoreHorizontal, ChevronDown, ChevronUp, ChevronsUpDown,
-  Eye, ExternalLink, PauseCircle, PlayCircle, SlidersHorizontal, Loader2, Copy, CreditCard,
+  Eye, ExternalLink, PauseCircle, PlayCircle, SlidersHorizontal, Loader2, Mail, CreditCard,
 } from 'lucide-react';
 import { adminAPI } from '../../lib/api';
 import { Card, Kpi, Select, Loading, Breadcrumb, Pager, Modal, Logo, useToast, downloadBlob, nf, BLUE, inputCls } from '../crm/ui';
 import { toneOf } from '../crm/emailUi';
 import WalletIdentitiesBanner from './WalletIdentitiesBanner';
+import AddressPicker, { AddressSearchContext } from '../../components/AddressPicker';
+import { countryOptions } from '../../lib/countries';
 
 /* Super admin › Commerces — built to the approved « Tous les commerces »
    mockup. Statut = weekly cards AND scans, the weaker decides (rules
@@ -355,42 +357,93 @@ function RulesModal({ rules, onClose, onDone }) {
   );
 }
 
+const SECTOR_OPTIONS = [
+  ['cafe', 'Café / salon de thé'], ['restaurant', 'Restaurant'], ['pizzeria', 'Pizzeria'], ['bakery', 'Boulangerie / pâtisserie'],
+  ['bar', 'Bar / cave à vin'], ['spa', 'Spa / institut de beauté'], ['salon', 'Salon de coiffure'], ['gym', 'Salle de sport'],
+  ['retail', 'Boutique / commerce'], ['other', 'Autre'],
+];
+
+/* « Ajouter un commerce » — the same business as the sign-up link (user,
+   2026-11-30): sector of the list, verified address, Pro AI trial, the
+   sign-up's e-mail / phone rules. No password is shown: the owner gets
+   « Créer mon mot de passe » by e-mail and accepts the CGU at first login. */
 function AddCommerceModal({ onClose, onDone }) {
-  const [f, setF] = useState({ name: '', sector: '', city: '', postal_code: '', phone: '', owner_first_name: '', owner_last_name: '', owner_email: '' });
+  const countries = useMemo(() => countryOptions('fr'), []);
+  const [f, setF] = useState({ name: '', sector: '', activity: '', country: 'FR', phone: '', owner_first_name: '', owner_last_name: '', owner_email: '', owner_phone: '' });
+  const [place, setPlace] = useState(null);
   const [err, setErr] = useState('');
   const [done, setDone] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [resent, setResent] = useState('');
+  const missing = !f.name.trim() || !f.sector || !place || !f.owner_first_name.trim() || !f.owner_last_name.trim()
+    || !f.owner_email.includes('@') || !f.owner_phone.trim();
   const save = async () => {
     setBusy(true); setErr('');
-    try { const { data } = await adminAPI.addCommerce(f); setDone(data); }
-    catch (e) { setErr(e?.response?.data?.detail || 'Création impossible.'); }
+    try {
+      const { data } = await adminAPI.addCommerce({
+        ...f, address_token: place?.address_token, address: (place?.address || '').trim(), postal_code: (place?.postal_code || '').trim(),
+      });
+      setDone(data);
+    } catch (e) { setErr(e?.response?.data?.detail || 'Création impossible.'); }
     setBusy(false);
   };
-  const inp = (k, label, ph, cls = '') => <label className={`block ${cls}`}><span className="mb-1 block text-[11.5px] text-[#64748B]">{label}</span><input className={inputCls} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} placeholder={ph} /></label>;
+  const resend = async () => {
+    setBusy(true); setResent('');
+    try { const { data } = await adminAPI.commerceInvite(done.id); setResent(data.sent ? 'ok' : 'fail'); }
+    catch (e) { setResent(e?.response?.data?.detail || 'fail'); }
+    setBusy(false);
+  };
+  const inp = (k, label, ph, cls = '', type = 'text') => <label className={`block ${cls}`}><span className="mb-1 block text-[11.5px] text-[#64748B]">{label}</span><input type={type} className={inputCls} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} placeholder={ph} /></label>;
   if (done) {
+    const sent = resent ? resent === 'ok' : done.invite?.sent;
     return (
       <Modal title="Commerce créé" onClose={() => onDone(done.id)}>
-        <p className="mb-3 text-[13.5px] text-[#334155]">Transmettez ces identifiants au propriétaire. <strong>Le mot de passe ne sera plus affiché</strong> ; il pourra le changer dans Paramètres › Sécurité.</p>
-        <div className="space-y-2 rounded-xl bg-[#F8FAFF] p-3 font-mono text-[13px]">
-          <p>Email : {done.owner.email}</p><p>Mot de passe : {done.owner.password}</p>
-        </div>
-        <button type="button" onClick={() => navigator.clipboard?.writeText(`Email : ${done.owner.email}\nMot de passe : ${done.owner.password}\nConnexion : ${window.location.origin}/login`)} className="mt-3 inline-flex items-center gap-2 text-[13px] text-[#2F6BFF]"><Copy size={14} /> Copier</button>
+        {sent ? (
+          <p className="rounded-xl bg-[#E9F8EF] p-3 text-[13.5px] text-[#137A3E]" data-testid="invite-sent">
+            E-mail de bienvenue envoyé à <b>{done.owner.email}</b> avec le lien « Créer mon mot de passe » (valable 7 jours).
+            À sa première connexion, le propriétaire acceptera les CGU et le DPA.
+          </p>
+        ) : (
+          <p className="rounded-xl bg-[#FFF7E6] p-3 text-[13.5px] text-[#9A5B00]" data-testid="invite-failed">
+            Le commerce est créé, mais l'e-mail à <b>{done.owner.email}</b> n'est pas parti{resent && resent !== 'fail' ? ` : ${resent}` : ''}. Réessayez avec « Renvoyer le lien ».
+          </p>
+        )}
+        <button type="button" disabled={busy} onClick={resend} className="mt-3 inline-flex items-center gap-2 text-[13px] text-[#2F6BFF] disabled:opacity-50">
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <Mail size={14} />} Renvoyer le lien
+        </button>
         <button type="button" onClick={() => onDone(done.id)} className="mt-3 w-full rounded-lg py-2.5 text-[13.5px] font-semibold text-white" style={{ background: BLUE }}>Ouvrir la fiche du commerce</button>
       </Modal>
     );
   }
   return (
     <Modal title="Ajouter un commerce" onClose={onClose}>
+      <p className="mb-2 text-[11.5px] font-semibold uppercase tracking-wide text-[#94A3B8]">Établissement</p>
       <div className="grid gap-2 sm:grid-cols-2">
         {inp('name', 'Nom du commerce *', 'Ex. Café Milano', 'sm:col-span-2')}
-        {inp('sector', 'Secteur', 'Ex. Café')}{inp('city', 'Ville', 'Ex. Tours')}
-        {inp('postal_code', 'Code postal', '37000')}{inp('phone', 'Téléphone', '02 47 …')}
-        {inp('owner_first_name', 'Prénom du propriétaire', '')}{inp('owner_last_name', 'Nom du propriétaire', '')}
-        {inp('owner_email', 'Email du propriétaire *', 'contact@commerce.fr', 'sm:col-span-2')}
+        <label className="block"><span className="mb-1 block text-[11.5px] text-[#64748B]">Secteur *</span>
+          <select className={inputCls} value={f.sector} onChange={(e) => setF({ ...f, sector: e.target.value })} data-testid="add-sector">
+            <option value="">Choisir…</option>{SECTOR_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+          </select></label>
+        {inp('activity', 'Activité', 'Ex. Torréfacteur')}
+        <label className="block sm:col-span-2"><span className="mb-1 block text-[11.5px] text-[#64748B]">Pays</span>
+          <select className={inputCls} value={f.country} onChange={(e) => { setF({ ...f, country: e.target.value }); setPlace(null); }}>
+            {countries.map((c) => <option key={c.code} value={c.code}>{c.flag} {c.label}</option>)}
+          </select></label>
       </div>
-      <p className="mt-2 text-[12px] text-[#64748B]">Le commerce démarre son essai gratuit de 30 jours. Un compte propriétaire est créé avec un mot de passe provisoire.</p>
-      {err && <p className="mt-2 text-[13px] text-[#C0392B]">{err}</p>}
-      <button type="button" disabled={busy || !f.name.trim() || !f.owner_email.includes('@')} onClick={save} className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-[13.5px] font-semibold text-white disabled:opacity-50" style={{ background: BLUE }}>{busy && <Loader2 size={15} className="animate-spin" />} Créer le commerce</button>
+      <div className="mt-2" data-testid="add-address">
+        <AddressSearchContext.Provider value={adminAPI.commerceAddressSearch}>
+          <AddressPicker key={f.country} country={f.country} onChange={setPlace} />
+        </AddressSearchContext.Provider>
+      </div>
+      <div className="mt-2 grid gap-2 sm:grid-cols-2">{inp('phone', 'Téléphone du commerce', '02 47 …', 'sm:col-span-2', 'tel')}</div>
+      <p className="mb-2 mt-4 text-[11.5px] font-semibold uppercase tracking-wide text-[#94A3B8]">Propriétaire</p>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {inp('owner_first_name', 'Prénom *', '')}{inp('owner_last_name', 'Nom *', '')}
+        {inp('owner_email', 'E-mail *', 'contact@commerce.fr', '', 'email')}{inp('owner_phone', 'Téléphone *', '06 …', '', 'tel')}
+      </div>
+      <p className="mt-2 text-[12px] text-[#64748B]">Comme une inscription : essai gratuit de 30 jours en Pro AI, récompense du secteur sur la carte. Le propriétaire reçoit un e-mail pour créer son mot de passe, puis accepte les CGU à sa première connexion.</p>
+      {err && <p className="mt-2 text-[13px] text-[#C0392B]" data-testid="add-error">{err}</p>}
+      <button type="button" disabled={busy || missing} onClick={save} className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg py-2.5 text-[13.5px] font-semibold text-white disabled:opacity-50" style={{ background: BLUE }}>{busy && <Loader2 size={15} className="animate-spin" />} Créer le commerce</button>
     </Modal>
   );
 }

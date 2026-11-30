@@ -74,6 +74,7 @@ import LoginPage from './pages/LoginPage';
 const RegisterPage = lazyPage(() => import('./pages/RegisterPage'));
 import { onboardingPath } from './lib/onboarding';
 const OnboardingCompanyPage = lazyPage(() => import('./pages/OnboardingCompanyPage'));
+const OnboardingTermsPage = lazyPage(() => import('./pages/OnboardingTermsPage'));
 const OnboardingPlanPage = lazyPage(() => import('./pages/OnboardingPlanPage'));
 const OnboardingVerifyPage = lazyPage(() => import('./pages/OnboardingVerifyPage'));
 const OnboardingCardPage = lazyPage(() => import('./pages/OnboardingCardPage'));
@@ -340,6 +341,11 @@ function App() {
               <OnboardingCompanyPage />
             </ProtectedRoute>
           } />
+          <Route path="/onboarding/conditions" element={
+            <ProtectedRoute allowedRoles={['business_owner']} skipOnboardingGate>
+              <OnboardingTermsPage />
+            </ProtectedRoute>
+          } />
           <Route path="/onboarding/verification" element={
             <ProtectedRoute allowedRoles={['business_owner']} skipOnboardingGate>
               <OnboardingVerifyPage />
@@ -402,6 +408,7 @@ function App() {
           ) : <Navigate to="/dashboard" replace />} />
           {/* Accountant (comptable) control tower over all their linked clients. */}
           <Route path="/reinitialiser" element={<ResetPasswordPage />} />
+          <Route path="/creer-mot-de-passe" element={<ResetPasswordPage invite />} />
           {/* where the « Confirmer cette adresse » link of the e-mail lands */}
           <Route path="/changer-email" element={<ChangerEmailPage />} />
           <Route path="/cabinet/inscription" element={EINVOICING_VISIBLE ? (
