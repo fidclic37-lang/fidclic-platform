@@ -402,6 +402,25 @@ def _run_event(ev: Dict[str, Any]) -> None:
                                   {"$set": {"state": state, "attempts": n, "error": f"{type(e).__name__}: {str(e)[:160]}", "tried_at": _now()}})
 
 
+def _revoked(provider: str, merchant_id: Optional[str]) -> bool:
+    """The shop removed FidClic inside Square: « À reconnecter » at once (not days later at the token's
+    refresh). Square keeps no access for us, so the tokens go; a caisse being disconnected is done."""
+    conn = _db.pos_connections.find_one({"provider": provider, "merchant_id": merchant_id,
+                                         "status": {"$in": ["connected", "error", "disconnecting"]}}, {"_id": 0}) if merchant_id else None
+    if not conn:
+        return False
+    now = _now()
+    if conn.get("status") == "disconnecting":
+        _db.pos_customer_links.delete_many({"conn_id": conn["id"]})
+        _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"status": "disconnected", "disconnected_at": now, "error": None},
+                                                           "$unset": {"tokens_sealed": ""}})
+        return True
+    _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"status": "error", "error": {
+        "code": "revoked", "message": "FidClic a été retiré de votre compte Square : reconnectez la caisse pour recevoir les ventes.",
+        "at": now}}, "$unset": {"tokens_sealed": ""}})
+    return True
+
+
 @router.post("/api/pos/{provider}/webhook")
 async def webhook(provider: str, request: Request):
     adapter = POS.get(provider)
@@ -421,23 +440,26 @@ async def webhook(provider: str, request: Request):
     ev = adapter.parse_event(payload)
     if not ev.get("event_id"):
         return {"ok": True, "ignored": "no_event_id"}
+    if ev.get("revoked"):
+        return {"ok": True, "revoked": _revoked(adapter.name, ev.get("merchant_id"))}
+    if not ev.get("ticket"):
+        # order.*, customer.*, catalog.* … are subscribed for the till rewards but not used yet: an order is
+        # updated several times a sale, so nothing is written for them (the free database, 2026-11-30)
+        return {"ok": True, "ignored": "not_a_ticket"}
     conn = _conn_for(adapter.name, ev.get("merchant_id"))
+    if not conn:
+        return {"ok": True, "ignored": "no_connection"}
     now = _now()
     doc = {"id": str(ev["event_id"])[:120], "provider": adapter.name, "merchant_id": ev.get("merchant_id"), "type": ev.get("type"),
            "conn_id": (conn or {}).get("id"), "tenant_id": (conn or {}).get("tenant_id"), "ticket": _ticket_out(ev.get("ticket")),
            "at": now, "attempts": 0, "inline": False,
-           "state": "pending" if (conn and ev.get("ticket")) else "ignored",
-           "reason": None if conn else "no_connection"}
-    if conn and not ev.get("ticket"):
-        doc["reason"] = "not_a_ticket"
+           "state": "pending", "reason": None}
     try:
         _db.pos_events.insert_one(dict(doc))
     except Exception as e:
         if "duplicate" in str(e).lower() or "E11000" in str(e):
             return {"ok": True, "duplicate": True}
         raise
-    if doc["state"] != "pending":
-        return {"ok": True, "ignored": doc["reason"]}
     _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"last_event_at": now}})
     busy = _db.pos_events.count_documents({"conn_id": conn["id"], "inline": True, "at": {"$gte": now - timedelta(minutes=15)}})
     if busy >= INLINE_PER_15MIN:
@@ -596,6 +618,15 @@ def _night(conn: Dict[str, Any], now: datetime, today: str) -> int:
         begin = _aware(conn.get("reconcile_begin")) if conn.get("reconcile_open") else None
         if begin is None:
             begin = (_aware(conn.get("last_reconcile_at")) or _aware(conn.get("created_at")) or now) - timedelta(hours=2)
+        try:                                           # a store added in Square since: on the map, and its tickets tonight
+            locs = POS.get(conn["provider"]).list_locations(_token(conn))
+            if locs:
+                ids = {l["id"] for l in locs}
+                keep = {k: v for k, v in (conn.get("location_map") or {}).items() if k in ids}
+                _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"locations": locs, "location_map": keep}})
+                conn = {**conn, "locations": locs, "location_map": keep}
+        except PosError as e:
+            print(f"pos: locations not read tonight: {e}")
         res = reconcile(conn, now, begin=begin)
         if res["left"]:
             _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"reconcile_open": True, "reconcile_begin": begin}})
@@ -661,6 +692,8 @@ def run_due(now: Optional[datetime] = None) -> Dict[str, Any]:
         try:
             if conn.get("status") == "disconnecting":
                 out["disconnected"] += int(_finish_disconnect(conn, now))
+                continue
+            if not conn.get("tokens_sealed"):              # taken away inside Square: nothing to ask until reconnected
                 continue
             exp = _aware(conn.get("expires_at"))
             if exp and exp < now + REFRESH_BEFORE:
@@ -792,7 +825,8 @@ def callback(provider: str, request: Request, code: str = "", state: str = "", e
     mine = _db.pos_connections.find_one({"tenant_id": tid, "provider": a.name}, {"_id": 0})
     fields = {"tenant_id": tid, "provider": a.name, "label": a.label, "merchant_id": mid, "merchant_name": name, "locations": locs,
               "default_branch": stores[0]["id"] if stores else None, "tokens_sealed": _seal(tok), "expires_at": tok["expires_at"],
-              "status": "connected", "error": None, "connected_by": st.get("by"), "updated_at": now}
+              "status": "connected", "error": None, "connected_by": st.get("by"), "updated_at": now,
+              "scopes": list(getattr(a, "scopes", []) or [])}
     if mine:
         keep = {k: v for k, v in (mine.get("location_map") or {}).items() if any(l["id"] == k for l in locs)}
         _db.pos_connections.update_one({"id": mine["id"]}, {"$set": {**fields, "location_map": keep}})

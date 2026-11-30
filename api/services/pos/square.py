@@ -28,7 +28,9 @@ from urllib.parse import urlencode
 from services.pos.base import PosError, iso, money, parse_time
 
 SQUARE_VERSION = "2025-01-23"
-SCOPES = ["MERCHANT_PROFILE_READ", "PAYMENTS_READ", "ORDERS_READ", "CUSTOMERS_READ", "CUSTOMERS_WRITE"]
+# ITEMS_* are for the till rewards (a FidClic discount in the shop's catalog): asked from the first
+# « Connecter » so a shop never has to connect twice (2026-11-30)
+SCOPES = ["MERCHANT_PROFILE_READ", "PAYMENTS_READ", "ORDERS_READ", "CUSTOMERS_READ", "CUSTOMERS_WRITE", "ITEMS_READ", "ITEMS_WRITE"]
 BATCH = 100                     # Square's bulk-create limit
 MAX_PAGES = 50                  # the nightly check reads at most 50 pages a location (≈ 5 000 tickets)
 TIMEOUT_S = 10
@@ -41,6 +43,7 @@ def _env(k: str) -> str:
 class SquareAdapter:
     name = "square"
     label = "Square"
+    scopes = SCOPES
 
     def __init__(self):
         self.app_id = _env("SQUARE_APPLICATION_ID")
@@ -159,7 +162,7 @@ class SquareAdapter:
 
     def parse_event(self, payload: Any) -> Dict[str, Any]:
         if not isinstance(payload, dict):
-            return {"event_id": None, "merchant_id": None, "type": None, "ticket": None}
+            return {"event_id": None, "merchant_id": None, "type": None, "ticket": None, "revoked": False}
         kind = str(payload.get("type") or "")
         obj = ((payload.get("data") or {}).get("object") or {}) if isinstance(payload.get("data"), dict) else {}
         ticket = None
@@ -167,7 +170,8 @@ class SquareAdapter:
             ticket = self._sale(obj.get("payment"))
         elif kind in ("refund.created", "refund.updated"):
             ticket = self._refund(obj.get("refund"))
-        return {"event_id": payload.get("event_id"), "merchant_id": payload.get("merchant_id"), "type": kind, "ticket": ticket}
+        return {"event_id": payload.get("event_id"), "merchant_id": payload.get("merchant_id"), "type": kind, "ticket": ticket,
+                "revoked": kind == "oauth.authorization.revoked"}
 
     # -------------------------------------------------------- nightly check
     def _pages(self, path: str, key: str, token: str, params: Dict[str, Any]):
