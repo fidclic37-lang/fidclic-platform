@@ -67,7 +67,9 @@ with mongomock.patch(servers=(("localhost", 27017),)):
         return out
 
     # ---- Square, played by a fake --------------------------------------
-    square = {"calls": [], "deleted": [], "refresh_fails": False, "revoked": [], "payments": [], "refunds": [], "customers": {},
+    square = {"locations": [{"id": "LOC1", "name": "Centre", "currency": "EUR", "status": "ACTIVE"},
+                            {"id": "LOC2", "name": "Nord", "currency": "EUR", "status": "ACTIVE"}],
+              "calls": [], "deleted": [], "refresh_fails": False, "revoked": [], "payments": [], "refunds": [], "customers": {},
               "fail_customer_lookup": False}
 
     def fake_http(method, path, token=None, json=None, params=None, client_auth=False):
@@ -89,8 +91,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
         if path == "/v2/merchants/me":
             return 200, {"merchant": {"id": "MERCH1", "business_name": "Burger Lumière (Square)"}}
         if path == "/v2/locations":
-            return 200, {"locations": [{"id": "LOC1", "name": "Centre", "currency": "EUR", "status": "ACTIVE"},
-                                       {"id": "LOC2", "name": "Nord", "currency": "EUR", "status": "ACTIVE"}]}
+            return 200, {"locations": square["locations"]}
         if path.startswith("/v2/customers/") and method == "GET":
             if square["fail_customer_lookup"]:
                 return 500, {"errors": [{"code": "INTERNAL"}]}
@@ -135,6 +136,12 @@ with mongomock.patch(servers=(("localhost", 27017),)):
                            "created_at": "2026-11-28T10:15:03Z", "data": {"type": kind, "id": obj["id"], "object": {kind: obj}}}).encode()
         return http("POST", "/api/pos/square/webhook", content=body,
                     headers={"x-square-hmacsha256-signature": sig if sig is not None else sign(body), "content-type": "application/json"})
+
+    def ring(payload, merchant="MERCH1"):
+        """Any Square event, signed like Square does."""
+        body = json.dumps({"merchant_id": merchant, "created_at": "2026-11-30T10:00:00Z", **payload}).encode()
+        return http("POST", "/api/pos/square/webhook", content=body,
+                    headers={"x-square-hmacsha256-signature": sign(body), "content-type": "application/json"})
 
     # ---- two businesses --------------------------------------------------
     now = dt.datetime.now(dt.timezone.utc)
@@ -221,6 +228,8 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     conn = db.pos_connections.find_one({"tenant_id": "t1"})
     check("a good code in the same browser → connected, back on Paramètres", "caisse=ok" in ok.headers.get("location", "") and conn and conn["status"] == "connected")
     check("the cookie is cleared once used", COOKIE in ok.headers.get("set-cookie", "") and "max-age=0" in ok.headers.get("set-cookie", "").lower())
+    check("the permissions asked are kept, catalog included (the till rewards need it)",
+          {"ITEMS_READ", "ITEMS_WRITE", "PAYMENTS_READ"} <= set(conn.get("scopes") or []))
     check("Square shop, merchant id and both locations saved", conn["merchant_id"] == "MERCH1" and [l["id"] for l in conn["locations"]] == ["LOC1", "LOC2"])
     raw = json.dumps(conn, default=str)
     check("the tokens are sealed in the database, never in clear", "EAAA-secret" not in raw and "EQAA-secret" not in raw and conn.get("tokens_sealed"))
@@ -499,6 +508,60 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check("the same ticket id at two shops → two tickets, one per shop (never one shop's swallowing the other's)",
           {t["tenant_id"] for t in db.pos_tickets.find({"ticket_id": "SAME-ID"})} == {"t1", "t3"})
     db.pos_connections.delete_one({"id": "pos_other"})
+
+    print("\nThe 10 Square events of the subscription (2026-11-30)")
+    before = db.pos_events.count_documents({})
+    for t in ("order.created", "order.updated", "customer.updated", "customer.deleted", "catalog.version.updated", "inventory.count.updated"):
+        r = ring({"type": t, "event_id": f"ev-{t}", "data": {"type": t.split(".")[0], "id": "x", "object": {}}})
+        check(f"{t} → 200, and NOTHING written (an order is updated many times a sale: the free database is not filled)",
+              r.status_code == 200 and db.pos_events.count_documents({}) == before)
+    v_c4 = db.customers.find_one({"id": "c4"})["visits"]
+    ring({"type": "payment.created", "event_id": "ev-pc1-created", "data": {"type": "payment", "id": "PC1",
+          "object": {"payment": pay_obj("PC1", amount=650, cust="SQ-c4")}}})
+    check("payment.created already COMPLETED (a cash sale) → the visit", db.visits.find_one({"external_id": "square:PC1"}) is not None)
+    ring({"type": "payment.updated", "event_id": "ev-pc1-updated", "data": {"type": "payment", "id": "PC1",
+          "object": {"payment": pay_obj("PC1", amount=650, cust="SQ-c4")}}})
+    check("…then payment.updated for the same sale → still one visit", db.visits.count_documents({"external_id": "square:PC1"}) == 1
+          and db.customers.find_one({"id": "c4"})["visits"] == v_c4 + 1)
+    ring({"type": "refund.created", "event_id": "ev-rc1", "data": {"type": "refund", "id": "RC1", "object": {"refund": {
+          "id": "RC1", "status": "COMPLETED", "amount_money": {"amount": 650, "currency": "EUR"}, "payment_id": "PC1",
+          "location_id": "LOC1", "created_at": "2026-11-30T10:05:00Z"}}}})
+    check("refund.created already COMPLETED → the visit is cancelled", not db.visits.find_one({"external_id": "square:PC1"})
+          and db.customers.find_one({"id": "c4"})["visits"] == v_c4)
+
+    print("\nThe shop takes FidClic away inside Square (oauth.authorization.revoked)")
+    for cid, mid, st in (("pos_rv1", "MERCH-RV1", "connected"), ("pos_rv2", "MERCH-RV2", "disconnecting")):
+        db.pos_connections.insert_one({"id": cid, "tenant_id": "t3", "provider": "square", "label": "Square", "merchant_id": mid,
+                                       "status": st, "created_at": now, "locations": [], "location_map": {},
+                                       "tokens_sealed": P._seal({"access_token": "EAAA-" + cid, "refresh_token": "r"}),
+                                       "expires_at": now + dt.timedelta(days=60)})
+    db.pos_customer_links.insert_one({"conn_id": "pos_rv2", "customer_id": "cx", "provider_customer_id": "SQ-cx", "origin": "pushed", "tenant_id": "t3"})
+    revoked = {"type": "oauth.authorization.revoked", "event_id": "ev-rv1", "data": {"type": "revocation", "id": "r",
+               "object": {"revocation": {"revoked_at": "2026-11-30T10:00:00Z", "revoker_type": "MERCHANT"}}}}
+    r = ring(revoked, merchant="MERCH-RV1")
+    c = db.pos_connections.find_one({"id": "pos_rv1"})
+    check("at once « À reconnecter », with a plain reason", r.status_code == 200 and c["status"] == "error" and c["error"]["code"] == "revoked")
+    shown = http("GET", "/api/owner/pos", bearer=OWN3).json()["connections"]
+    check("the owner sees why on the page", any(x["id"] == "pos_rv1" and "Square" in (x["error"] or {}).get("message", "") for x in shown))
+    check("its dead tokens are wiped", not c.get("tokens_sealed"))
+    ring({**revoked, "event_id": "ev-rv2"}, merchant="MERCH-RV2")
+    c2 = db.pos_connections.find_one({"id": "pos_rv2"})
+    check("revoked while disconnecting → disconnected at once (Square will not let us delete any more)",
+          c2["status"] == "disconnected" and not c2.get("tokens_sealed") and db.pos_customer_links.count_documents({"conn_id": "pos_rv2"}) == 0)
+    r = ring({**revoked, "event_id": "ev-rv3"}, merchant="NOBODY")
+    check("revoked for a shop nobody connected → 200, nothing", r.status_code == 200)
+    db.pos_connections.delete_many({"id": {"$in": ["pos_rv1", "pos_rv2"]}})
+
+    print("\nA new Square location is seen at night")
+    square["locations"].append({"id": "LOC3", "name": "Gare", "currency": "EUR", "status": "ACTIVE"})
+    db.pos_connections.update_one({"id": CID}, {"$set": {"last_reconcile_day": "2027-03-29", "reconcile_open": False}})
+    square["calls"].clear()
+    P.run_due(dt.datetime(2027, 3, 30, 1, 30, tzinfo=dt.timezone.utc))
+    c = db.pos_connections.find_one({"id": CID})
+    check("the night check reads Square's locations again: « Gare » appears for the store map", [l["id"] for l in c["locations"]] == ["LOC1", "LOC2", "LOC3"])
+    check("…the map already chosen is kept", c["location_map"].get("LOC1") == "main" and c["location_map"].get("LOC2") == "b2")
+    check("…and Gare's tickets are fetched that same night",
+          any(x["path"] == "/v2/payments" and (x["params"] or {}).get("location_id") == "LOC3" for x in square["calls"]))
 
     print("\nCheck now (owner button)")
     r = http("POST", f"/api/owner/pos/connections/{CID}/sync", bearer=OWN)

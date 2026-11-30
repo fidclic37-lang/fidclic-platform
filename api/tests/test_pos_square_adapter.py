@@ -75,6 +75,8 @@ check("our app id and the one-use state", q.get("client_id") == ["sandbox-sq0idb
 scopes = set((q.get("scope") or [""])[0].split(" "))
 check("asks what PR 1 uses: payments, orders, customers, merchant profile",
       {"PAYMENTS_READ", "CUSTOMERS_READ", "CUSTOMERS_WRITE", "MERCHANT_PROFILE_READ", "ORDERS_READ"} <= scopes)
+check("…and the catalog (ITEMS_READ + ITEMS_WRITE) now, so the till rewards never need a second « Connecter »",
+      {"ITEMS_READ", "ITEMS_WRITE"} <= scopes)
 check("asks nothing it does not use (no payments write, no bank, no employees)",
       not ({"PAYMENTS_WRITE", "BANK_ACCOUNTS_READ", "EMPLOYEES_READ", "EMPLOYEES_WRITE", "SETTLEMENTS_READ"} & scopes))
 check("session=false: the owner logs in to their own Square, not a kept session", q.get("session") == ["false"])
@@ -111,6 +113,16 @@ noamt["data"]["object"]["payment"].pop("amount_money")
 check("no amount_money → 0, never a crash", sq.parse_event(noamt)["ticket"]["amount"] == 0.0)
 check("zero-decimal currency (JPY) not divided by 100", sq.parse_event(pay(amount=500, cur="JPY"))["ticket"]["amount"] == 500.0)
 check("an unknown event type → no ticket", sq.parse_event({"type": "inventory.count.updated", "event_id": "x", "merchant_id": "M"})["ticket"] is None)
+c_ev = pay()
+c_ev["type"] = "payment.created"
+check("payment.created already COMPLETED (a cash sale) → a sale ticket", sq.parse_event(c_ev)["ticket"]["ticket_id"] == "PAY1")
+r_ev = refund()
+r_ev["type"] = "refund.created"
+check("refund.created already COMPLETED → a refund ticket", sq.parse_event(r_ev)["ticket"]["kind"] == "refund")
+rv = sq.parse_event({"merchant_id": "MERCH1", "type": "oauth.authorization.revoked", "event_id": "ev-rv",
+                     "data": {"type": "revocation", "id": "x", "object": {"revocation": {"revoked_at": "2026-11-30T10:00:00Z", "revoker_type": "MERCHANT"}}}})
+check("oauth.authorization.revoked read: its type and shop, no ticket", rv["type"] == "oauth.authorization.revoked" and rv["merchant_id"] == "MERCH1" and rv["ticket"] is None)
+check("…and flagged as the shop taking FidClic away", rv.get("revoked") is True)
 check("an empty body → no ticket, no crash", sq.parse_event({})["ticket"] is None)
 check("a body that is not an object → no ticket", sq.parse_event([])["ticket"] is None)
 
