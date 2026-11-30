@@ -386,6 +386,10 @@ def _slug(name: str) -> str:
     return s
 
 
+def _owner_exists(email: str) -> bool:
+    return bool(_db.users.find_one({"email": email}, {"_id": 1}))
+
+
 class CommerceCreateIn(BaseModel):
     """« Ajouter un commerce » — the sign-up's fields (RegisterPage + step 2),
     filled by FidClic's team for the owner."""
@@ -434,24 +438,38 @@ def add_commerce(body: CommerceCreateIn, request: Request, token_data: TokenData
         raise HTTPException(status_code=400, detail=verdict["reason"])
     owner_phone = CF.phone(body.owner_phone)
     shop_phone = CF.phone(body.phone) if (body.phone or "").strip() else owner_phone
-    if _db.users.find_one({"email": email}):
+    if _owner_exists(email):
         raise HTTPException(status_code=409, detail="Un compte existe déjà avec cet email.")
 
     tid = str(uuid.uuid4())
-    t = Tenant(id=tid, slug=core._unique_slug(name), name=name, plan=TRIAL_PLAN, sector=body.sector,
+    t = Tenant(id=tid, slug=core._unique_slug(name, tid), name=name, plan=TRIAL_PLAN, sector=body.sector,
                phone=shop_phone, address="", onboarding_status="done").model_dump()
     t.update({"legal_name": (body.legal_name or "").strip() or name, "activity": (body.activity or "").strip() or None,
               **OB.address_fields(place), "is_active": True, "created_at": _now(),
               "owner_name": f"{first} {last}", "created_by_admin": token_data.email})
     core._start_trial(t, TRIAL_PLAN)
-    _db.tenants.insert_one(t)
     user = {"email": email, "role": "business_owner", "tenant_id": tid, "first_name": first, "last_name": last,
             "phone": owner_phone,
             # a password nobody knows: the owner sets theirs with the e-mailed link
             "hashed_password": hash_password(secrets.token_urlsafe(32)),
             "auth_provider": "password", "terms_accepted_at": None, "terms_version": None,
-            "must_accept_terms": True, "created_at": _now(), "created_by_admin": token_data.email}
-    _db.users.insert_one(dict(user))
+            "must_accept_terms": True, "invite_pending": True, "created_at": _now(), "created_by_admin": token_data.email}
+    # The owner first: users.email is unique, so of two creates racing with
+    # one e-mail (double click, two team members) only one gets past here —
+    # and the other leaves no owner-less shop behind (load lab 2026-11-30).
+    from pymongo.errors import DuplicateKeyError
+    from services import slug_claims
+    try:
+        _db.users.insert_one(dict(user))
+    except DuplicateKeyError:
+        slug_claims.release(_db, [tid])
+        raise HTTPException(status_code=409, detail="Un compte existe déjà avec cet email.")
+    try:
+        _db.tenants.insert_one(t)
+    except Exception:
+        _db.users.delete_one({"email": email, "tenant_id": tid})
+        slug_claims.release(_db, [tid])
+        raise
     sector_rewards.apply(_db, tid, body.sector)
     core.log_audit("admin.commerce_create", actor=token_data.email, actor_type="user", target=tid, tenant_id=tid,
                    request=request, meta={"name": name, "owner": email, "sector": body.sector})
@@ -491,6 +509,10 @@ def resend_invite(tid: str, request: Request, token_data: TokenData = Depends(re
     owner = _db.users.find_one({"tenant_id": tid, "role": "business_owner"}, sort=[("created_at", 1)])
     if not owner:
         raise HTTPException(status_code=404, detail="Ce commerce n'a pas de compte propriétaire.")
+    if not owner.get("invite_pending"):
+        # an owner with a password of their own: the link would say « Créez
+        # votre mot de passe » to someone who has one (pentest 2026-11-30)
+        raise HTTPException(status_code=409, detail="Ce propriétaire a déjà créé son mot de passe : il peut utiliser « Mot de passe oublié » sur la page de connexion.")
     link = auth_reset.issue_invite(owner["email"])
     if not link:
         raise HTTPException(status_code=429, detail="Trop de liens envoyés en une heure. Réessayez plus tard.")

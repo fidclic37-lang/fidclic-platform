@@ -123,6 +123,21 @@ def _fold(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", "".join(c for c in s if unicodedata.category(c) != "Mn")).strip()
 
 
+def _names_close(a: str, b: str) -> bool:
+    """Two business names that may be the same shop: equal once folded, or
+    one inside the other as whole words (« Royal Trim » / « ROYAL TRIM
+    LIBERTÉ »). Used with a phone match when LINKING a business and a
+    prospect: a phone alone is often the owner's mobile, shared by two shops
+    (pentest 2026-11-30: a new shop got attached to « Boulangerie Dupont »)."""
+    fa, fb = _fold(a or ""), _fold(b or "")
+    if not fa or not fb:
+        return False
+    if fa == fb:
+        return True
+    short, long_ = sorted((fa, fb), key=len)
+    return len(short) >= 4 and f" {short} " in f" {long_} "
+
+
 def _digits(s: str) -> str:
     d = re.sub(r"\D", "", s or "")
     return ("0" + d[2:]) if d.startswith("33") and len(d) == 11 else d
@@ -225,7 +240,7 @@ def sync_tenants() -> Dict[str, int]:
     for t in _db.tenants.find({"onboarding_status": {"$nin": ["verify", "company", "plan"]}, "deleted_at": None}, {"_id": 0}):
         if not t.get("id") or t["id"] in removed:
             continue
-        pid = linked.get(t["id"]) or (_match({**_tenant_fields(t)}) or {}).get("id")
+        pid = linked.get(t["id"]) or (_match({**_tenant_fields(t)}, link=True) or {}).get("id")
         if pid:
             before = (_db.crm_prospects.find_one({"id": pid}, {"stage": 1}) or {}).get("stage")
             _link_tenant(pid, t, None)
@@ -254,8 +269,10 @@ def _same_place(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     return True
 
 
-def _match(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """An existing prospect this row is — never a second copy of a business."""
+def _match(row: Dict[str, Any], link: bool = False) -> Optional[Dict[str, Any]]:
+    """An existing prospect this row is — never a second copy of a business.
+    link=True (a FidClic business looking for its prospect): a phone match
+    also needs a close name (_names_close)."""
     tries = []
     if row.get("siret"):
         tries.append({"siret": re.sub(r"\D", "", row["siret"])})
@@ -269,7 +286,7 @@ def _match(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     name = _fold(row.get("name") or "")
     if ph or name:
         for p in _db.crm_prospects.find({}, {"_id": 0, "id": 1, "phone": 1, "name": 1, "postal_code": 1, "city": 1, "tenant_id": 1, "stage": 1}):
-            if ph and len(ph) >= 9 and _digits(p.get("phone") or "") == ph:
+            if ph and len(ph) >= 9 and _digits(p.get("phone") or "") == ph and (not link or _names_close(row.get("name"), p.get("name"))):
                 return p
             if name and _fold(p.get("name") or "") == name and _same_place(row, p):
                 return p
@@ -297,7 +314,7 @@ def _match_tenant_any(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             return _db.tenants.find_one({"id": u["tenant_id"]}, {"_id": 0})
     ph, name = _digits(row.get("phone") or ""), _fold(row.get("name") or "")
     for t in _db.tenants.find({"onboarding_status": {"$nin": ["verify", "company", "plan"]}, "deleted_at": None}, {"_id": 0}):
-        if ph and len(ph) >= 9 and _digits(t.get("phone") or "") == ph:
+        if ph and len(ph) >= 9 and _digits(t.get("phone") or "") == ph and _names_close(row.get("name"), t.get("name")):
             return t
         if name and _fold(t.get("name") or "") == name and _same_place(row, t):
             return t

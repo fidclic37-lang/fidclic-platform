@@ -63,8 +63,11 @@ def init(db):
     _db = db
     try:
         _db.tenants.create_index([("subscription_status", 1), ("trial_ends_at", 1)])
+        _db.users.create_index([("must_accept_terms", 1)], sparse=True)
     except Exception:
         pass
+    import auth
+    auth.set_terms_check(terms_pending)
     # Shops still on the old one-size placeholder (« Un café gratuit » on a
     # gym's card) get their sector's reward — once per DEPLOYMENT (boot_marker).
     from services import boot_marker
@@ -175,6 +178,33 @@ def address_fields(place: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+TERMS_TTL = timedelta(seconds=30)
+_terms_cache: Dict[str, Any] = {"until": None, "emails": set()}
+
+
+def terms_cache_clear() -> None:
+    _terms_cache.update(until=None, emails=set())
+
+
+def terms_pending(email: str) -> bool:
+    """auth.py asks this on every owner request. The flagged owners are few
+    (a shop just created by the super admin): their e-mails are read once
+    every 30 s; only a flagged one costs a read, so accepting opens the app
+    at once on every server, not 30 s later."""
+    if _db is None or not email:
+        return False
+    if not _terms_cache["until"] or _terms_cache["until"] < _now():
+        try:
+            emails = {u["email"] for u in _db.users.find({"must_accept_terms": True}, {"_id": 0, "email": 1}) if u.get("email")}
+        except Exception:                          # noqa: BLE001 — never lock everyone out on a read error
+            return False
+        _terms_cache.update(until=_now() + TERMS_TTL, emails=emails)
+    if email not in _terms_cache["emails"]:
+        return False
+    u = _db.users.find_one({"email": email}, {"_id": 0, "must_accept_terms": 1, "terms_accepted_at": 1}) or {}
+    return bool(u.get("must_accept_terms") and not u.get("terms_accepted_at"))
+
+
 class TermsIn(BaseModel):
     accepted: Optional[bool] = None
 
@@ -270,11 +300,14 @@ def complete_company(body: CompanyDetails, request: Request,
     if first_completion:
         # Slug was derived from "Prénom Nom" at step 1 — replace it with the
         # real shop name so /join/<slug> reads well on the customer side.
-        update["slug"] = core._unique_slug(display_name)
+        update["slug"] = core._unique_slug(display_name, tenant["id"])
     if tenant.get("onboarding_status") in DRAFT_STATES:
         update["onboarding_status"] = "plan"       # step 3 next; still a draft
 
     _db.tenants.update_one({"id": tenant["id"]}, {"$set": update})
+    if update.get("slug") and tenant.get("slug") and tenant["slug"] != update["slug"]:
+        # the « Prénom Nom » placeholder of step 1 is nobody's link: free it
+        _db.slug_claims.delete_one({"_id": tenant["slug"], "tenant_id": tenant["id"]})
     # The card starts with this sector's reward, not « Un café gratuit » for all.
     from services import sector_rewards
     sector_rewards.apply(_db, tenant["id"], body.sector)
@@ -359,6 +392,8 @@ def purge_abandoned_signups(now: Optional[datetime] = None) -> Dict[str, Any]:
         _db.users.delete_many({"tenant_id": {"$in": ids}})
         _db.card_templates.delete_many({"tenant_id": {"$in": ids}})
         _db.tenants.delete_many({"id": {"$in": ids}})
+        from services import slug_claims
+        slug_claims.release(_db, ids)
     return {"hidden": hidden, "deleted": len(ids)}
 
 

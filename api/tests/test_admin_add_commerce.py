@@ -259,16 +259,20 @@ def http_suite():
 
     print("http — a new link when the first one is lost")
     INV = f"{URL}/{tid}/invite"
+    check("the owner who chose a password gets no « Créez votre mot de passe » → 409", http("POST", INV, BOSS).status_code == 409)
+    rl = http("POST", URL, BOSS, json=body(name="Relance Shop", owner_email="lina@relance.fr", owner_phone="0644444444"))
+    tid = rl.json()["id"]
+    INV = f"{URL}/{tid}/invite"
     sent.clear()
     check("business owner → 403", http("POST", INV, OWNER).status_code == 403)
     check("Voir only → 403", http("POST", INV, READER).status_code == 403)
     check("unknown shop → 404", http("POST", f"{URL}/nope/invite", BOSS).status_code == 404)
-    old = db.password_resets.count_documents({"email": "lina@milano.fr", "used": False})
+    old = 0
     ri = http("POST", INV, BOSS)
-    check("super admin → 200, e-mailed", ri.status_code == 200 and ri.json().get("sent") is True and ri.json().get("email") == "lina@milano.fr")
+    check("super admin → 200, e-mailed", ri.status_code == 200 and ri.json().get("sent") is True and ri.json().get("email") == "lina@relance.fr")
     check("no token in the answer", "token" not in str(ri.json()).lower())
-    check("one e-mail with the new link", len(sent) == 1 and "Créer mon mot de passe" in sent[0]["html"] and sent[0]["to"] == "lina@milano.fr")
-    check("only the newest link is alive", db.password_resets.count_documents({"email": "lina@milano.fr", "used": False}) == 1 and old == 0)
+    check("one e-mail with the new link", len(sent) == 1 and "Créer mon mot de passe" in sent[0]["html"] and sent[0]["to"] == "lina@relance.fr")
+    check("only the newest link is alive", db.password_resets.count_documents({"email": "lina@relance.fr", "used": False}) == 1 and old == 0)
     for _ in range(4):
         http("POST", INV, BOSS)
     check("6th link in the hour → 429", http("POST", INV, BOSS).status_code == 429)

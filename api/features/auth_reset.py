@@ -76,21 +76,37 @@ def issue_invite(email: str) -> Optional[str]:
     """« Créer mon mot de passe » for an owner whose shop the super admin
     created (features/admin_commerces.py): the same single-use, hashed token
     as a reset, valid 7 days (a welcome e-mail is not read within 30 min).
-    Every earlier live link of this e-mail dies. Returns the link, or None
-    after MAX_INVITES_PER_HOUR links in the hour (an inbox is not flooded)."""
+    Returns the link, or None after MAX_INVITES_PER_HOUR in this hour or when
+    a newer link was made at the same moment (that one is sent instead).
+
+    Race-proof (load lab 2026-11-30: 20 at once sent 14 e-mails and left 10
+    links alive): the hourly count is one atomic $inc, and each link gets a
+    number from an atomic counter — a link kills only the OLDER links, so of
+    links made together the newest survives, never zero, never two."""
+    from pymongo import ReturnDocument
     email = (email or "").strip().lower()
-    hour_ago = (_now() - timedelta(hours=1)).isoformat()
-    if _db.password_resets.count_documents({"email": email, "kind": "invite", "created_at": {"$gte": hour_ago}}) >= MAX_INVITES_PER_HOUR:
+    bucket = f"{email}|{_now():%Y-%m-%dT%H}"
+    got = _db.invite_rate.find_one_and_update({"_id": bucket}, {"$inc": {"n": 1}, "$setOnInsert": {"at": _now()}},
+                                              upsert=True, return_document=ReturnDocument.AFTER)
+    if (got or {}).get("n", 1) > MAX_INVITES_PER_HOUR:
         return None
-    _db.password_resets.update_many({"email": email, "used": False}, {"$set": {"used": True, "voided": True}})
+    seq = _db.invite_seq.find_one_and_update({"_id": "seq"}, {"$inc": {"n": 1}}, upsert=True,
+                                             return_document=ReturnDocument.AFTER)["n"]
     token = secrets.token_urlsafe(32)
+    rid = str(uuid4())
     _db.password_resets.insert_one({
-        "id": str(uuid4()), "email": email, "kind": "invite",
+        "id": rid, "email": email, "kind": "invite", "seq": seq,
         "token_hash": hashlib.sha256(token.encode()).hexdigest(),
         "used": False,
         "expires_at": (_now() + timedelta(days=INVITE_TTL_DAYS)).isoformat(),
         "created_at": _now().isoformat(),
     })
+    _db.password_resets.update_many({"email": email, "used": False, "id": {"$ne": rid},
+                                     "$or": [{"seq": {"$exists": False}}, {"seq": {"$lt": seq}}]},
+                                    {"$set": {"used": True, "voided": True}})
+    if _db.password_resets.find_one({"email": email, "used": False, "seq": {"$gt": seq}}, {"_id": 1}):
+        _db.password_resets.update_one({"id": rid}, {"$set": {"used": True, "voided": True}})
+        return None
     return f"{_site_url()}/creer-mot-de-passe?token={token}"
 
 
@@ -166,8 +182,10 @@ def reset_password(body: Dict[str, Any]):
     password_policy.assert_valid(new)
 
     from auth import hash_password
+    # invite_pending: the super admin's « Renvoyer le lien » is for owners
+    # who never chose a password — now this one has.
     _db.users.update_one({"email": row["email"]},
-                         {"$set": {"hashed_password": hash_password(new)}})
+                         {"$set": {"hashed_password": hash_password(new)}, "$unset": {"invite_pending": ""}})
     _db.password_resets.update_many({"email": row["email"]},
                                     {"$set": {"used": True}})
     # they chose this password themselves — the forced-change flag is satisfied

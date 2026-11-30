@@ -65,6 +65,9 @@ test('a business added by the super admin is made like a sign-up, the owner sets
   await owner.locator('input[type="password"]').press('Enter');
   await expect(owner).toHaveURL(/\/onboarding\/conditions/, SETTLE);
   await expect(owner.getByTestId('terms-page')).toContainText(name);
+  // the server too keeps the owner out before the CGU (not only this screen)
+  const blocked = await owner.request.get('/api/owner/card-template');
+  expect(blocked.status()).toBe(403);
   // nothing else opens before the CGU
   await owner.goto('/dashboard');
   await expect(owner).toHaveURL(/\/onboarding\/conditions/, SETTLE);
@@ -73,6 +76,7 @@ test('a business added by the super admin is made like a sign-up, the owner sets
   await owner.getByTestId('terms-check').check();
   await owner.getByRole('button', { name: 'Accepter et continuer' }).click();
   await expect(owner).toHaveURL(/\/dashboard/, SETTLE);
+  expect((await owner.request.get('/api/owner/card-template')).status()).toBe(200);
   await owner.reload();
   await expect(owner).not.toHaveURL(/\/onboarding\/conditions/, SETTLE);
 

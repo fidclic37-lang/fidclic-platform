@@ -114,6 +114,12 @@ api.interceptors.response.use(settingsSaved, async (error) => {
     if (error?.response?.status === 403 && typeof d === 'string' && d.startsWith('Accès non autorisé')) {
       window.dispatchEvent(new Event('fc:perms-stale'));
     }
+    // a shop the super admin created: the server keeps its owner out until the
+    // CGU / DPA are accepted (auth.TERMS_REQUIRED) — go to that screen
+    if (error?.response?.status === 403 && typeof d === 'string' && d.startsWith("Acceptez d'abord les Conditions")
+        && !window.location.pathname.startsWith('/onboarding/conditions')) {
+      window.location.assign('/onboarding/conditions');
+    }
   } catch (_e) { /* never in the way */ }
   // the account's access ran out: renew it once and replay the call
   try {

@@ -2584,18 +2584,35 @@ def _issue_session(response: Response, user: Dict[str, Any], request: Request = 
     }
 
 
-def _unique_slug(name: str) -> str:
+def _unique_slug(name: str, tenant_id: Optional[str] = None) -> str:
+    """The join-link slug of a new (or renamed-at-step-2) business, claimed
+    for `tenant_id` so two businesses made at the same moment never share it
+    (services/slug_claims.py). One read of the slugs already used with this
+    base, not one read per number (the 300th « Café du Centre » took 1.2 s)."""
     # Strip accents first ("Café Lumière" → "cafe-lumiere", not "caf-lumi-re"):
     # the slug is the customer-facing /join/<slug> URL and most shops are French.
     import unicodedata
+    from services import slug_claims
+    tenant_id = tenant_id or f"pending-{uuid.uuid4().hex}"
     ascii_name = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
     raw_slug = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-") or "shop"
-    slug, n = raw_slug, 2
+    pattern = f"^{re.escape(raw_slug)}(-[0-9]+)?$"
+    taken = set()
     # A name another shop had before a rename still points at that shop.
-    while db.tenants.find_one({"$or": [{"slug": slug}, {"previous_slugs": slug}]}):
-        slug = f"{raw_slug}-{n}"
+    for t in db.tenants.find({"id": {"$ne": tenant_id}, "$or": [{"slug": {"$regex": pattern}}, {"previous_slugs": {"$regex": pattern}}]},
+                             {"_id": 0, "slug": 1, "previous_slugs": 1}):
+        taken.add(t.get("slug"))
+        taken.update(p for p in (t.get("previous_slugs") or []) if re.match(pattern, p or ""))
+    taken.update(c["_id"] for c in db.slug_claims.find({"_id": {"$regex": pattern}}, {"tenant_id": 1}) if c.get("tenant_id") != tenant_id)
+    n = 1
+    while True:
+        slug = raw_slug if n == 1 else f"{raw_slug}-{n}"
         n += 1
-    return slug
+        if slug in taken:
+            continue
+        if slug_claims.claim(db, slug, tenant_id):
+            return slug
+        taken.add(slug)
 
 
 def _signup_verification_required() -> bool:
@@ -2696,7 +2713,7 @@ def register(payload: Dict[str, Any], response: Response, request: Request = Non
             biz_name = f"{first_name} {last_name}".strip() or email.split("@")[0]
         t = Tenant(
             id=tenant_id,
-            slug=_unique_slug(biz_name),
+            slug=_unique_slug(biz_name, tenant_id),
             name=biz_name,
             plan="silver",
             sector=_known_sector(payload.get("sector")),
@@ -13635,6 +13652,39 @@ def _drop_student_flag_once() -> None:
 
 
 _drop_student_flag_once()
+
+
+def _ask_terms_admin_owners_once() -> int:
+    """Shops the super admin created before 2026-11-30 (« Ajouter un
+    commerce » then showed a password and nobody accepted the CGU / DPA):
+    their owner is asked at the next login, like a shop created now (user,
+    2026-11-30, point 5). Owners who accepted already, owners who signed up
+    themselves and team accounts are left alone. Once, marked in
+    platform_settings with how many owners it asked. Never fatal."""
+    if _boot_marker.seeded(db):
+        return 0
+    try:
+        done = db.platform_settings.find_one({"key": "admin_owner_terms"}, {"_id": 0, "value": 1}) or {}
+        if done.get("value") == "v1":
+            return 0
+        ids = [t["id"] for t in db.tenants.find({"created_by_admin": {"$nin": [None, ""]}}, {"_id": 0, "id": 1}) if t.get("id")]
+        n = 0
+        if ids:
+            res = db.users.update_many({"tenant_id": {"$in": ids}, "role": "business_owner",
+                                        "$or": [{"terms_accepted_at": None}, {"terms_accepted_at": {"$exists": False}}],
+                                        "must_accept_terms": {"$ne": True}},
+                                       {"$set": {"must_accept_terms": True}})
+            n = int(getattr(res, "modified_count", 0) or 0)
+        db.platform_settings.update_one({"key": "admin_owner_terms"}, {"$set": {
+            "key": "admin_owner_terms", "value": "v1", "at": datetime.now(timezone.utc), "owners": n}}, upsert=True)
+        print(f"terms: {n} owners of admin-made shops will accept the CGU at their next login", flush=True)
+        return n
+    except Exception as exc:                       # noqa: BLE001 — retried at the next start
+        print(f"terms: admin-made owners not flagged ({exc})", flush=True)
+        return 0
+
+
+_ask_terms_admin_owners_once()
 
 
 def _cache_purge_once() -> None:
