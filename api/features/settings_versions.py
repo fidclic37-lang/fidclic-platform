@@ -140,8 +140,9 @@ def _put_join(tok: TokenData, data: Dict[str, Any]) -> List[str]:
     old, now = data.get("slug"), t.get("slug")
     if old and old != now:
         from features import join_link as JL
+        from services import slug_claims
         check = JL.check_slug(old, tok.tenant_id)
-        if check.get("available"):
+        if check.get("available") and slug_claims.claim(_db, check["slug"], tok.tenant_id):
             upd: Dict[str, Any] = {"$set": {"slug": check["slug"], "slug_updated_at": _now()}}
             if now:
                 upd["$addToSet"] = {"previous_slugs": now}

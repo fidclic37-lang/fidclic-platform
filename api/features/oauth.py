@@ -143,7 +143,7 @@ def _upsert_user(provider: str, sub: str, email: str, first_name: Optional[str],
         tenant_id = str(uuid.uuid4())
         display = " ".join(x for x in [first_name, last_name] if x).strip() or email.split("@")[0]
         tenant = core.Tenant(
-            id=tenant_id, slug=core._unique_slug(display), name=display, plan="silver",
+            id=tenant_id, slug=core._unique_slug(display, tenant_id), name=display, plan="silver",
             address="", onboarding_status="company",
         ).model_dump()
         tenant["subscription_status"] = "onboarding"

@@ -1,8 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MapPin, Building2, Mail, CheckCircle2, Loader2 } from 'lucide-react';
 import { onboardingAPI } from '../lib/api';
 import { Field, FieldLabel, INPUT } from './OnboardingShell';
+
+// Where the suggestions come from: the owner's step 2 by default, the super
+// admin's own route inside « Ajouter un commerce » (admin/CommercesPage).
+export const AddressSearchContext = createContext(onboardingAPI.addressSearch);
 
 /**
  * AddressPicker — step 2's address, always from the address service, inside
@@ -20,6 +24,7 @@ import { Field, FieldLabel, INPUT } from './OnboardingShell';
  * address gets in.
  */
 function useSuggestions(country, kind, query) {
+  const search = useContext(AddressSearchContext);
   const [state, setState] = useState({ results: [], loading: false, error: '' });
   const seq = useRef(0);
   useEffect(() => {
@@ -28,12 +33,12 @@ function useSuggestions(country, kind, query) {
     const my = ++seq.current;
     setState((s) => ({ ...s, loading: true, error: '' }));
     const timer = setTimeout(() => {
-      onboardingAPI.addressSearch({ q, country, kind })
+      search({ q, country, kind })
         .then((r) => { if (my === seq.current) setState({ results: r.data?.results || [], loading: false, error: '' }); })
         .catch((e) => { if (my === seq.current) setState({ results: [], loading: false, error: e?.response?.data?.detail || 'error' }); });
     }, 280);
     return () => clearTimeout(timer);
-  }, [country, kind, query]);
+  }, [country, kind, query, search]);
   return state;
 }
 

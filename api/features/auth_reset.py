@@ -30,7 +30,7 @@ import hashlib
 import os
 import secrets
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
@@ -66,6 +66,48 @@ def _audit(*args, **kwargs):
 
 def _site_url() -> str:
     return os.getenv("PUBLIC_SITE_URL", "https://app.fidclic.com")
+
+
+INVITE_TTL_DAYS = 7
+MAX_INVITES_PER_HOUR = 5
+
+
+def issue_invite(email: str) -> Optional[str]:
+    """« Créer mon mot de passe » for an owner whose shop the super admin
+    created (features/admin_commerces.py): the same single-use, hashed token
+    as a reset, valid 7 days (a welcome e-mail is not read within 30 min).
+    Returns the link, or None after MAX_INVITES_PER_HOUR in this hour or when
+    a newer link was made at the same moment (that one is sent instead).
+
+    Race-proof (load lab 2026-11-30: 20 at once sent 14 e-mails and left 10
+    links alive): the hourly count is one atomic $inc, and each link gets a
+    number from an atomic counter — a link kills only the OLDER links, so of
+    links made together the newest survives, never zero, never two."""
+    from pymongo import ReturnDocument
+    email = (email or "").strip().lower()
+    bucket = f"{email}|{_now():%Y-%m-%dT%H}"
+    got = _db.invite_rate.find_one_and_update({"_id": bucket}, {"$inc": {"n": 1}, "$setOnInsert": {"at": _now()}},
+                                              upsert=True, return_document=ReturnDocument.AFTER)
+    if (got or {}).get("n", 1) > MAX_INVITES_PER_HOUR:
+        return None
+    seq = _db.invite_seq.find_one_and_update({"_id": "seq"}, {"$inc": {"n": 1}}, upsert=True,
+                                             return_document=ReturnDocument.AFTER)["n"]
+    token = secrets.token_urlsafe(32)
+    rid = str(uuid4())
+    _db.password_resets.insert_one({
+        "id": rid, "email": email, "kind": "invite", "seq": seq,
+        "token_hash": hashlib.sha256(token.encode()).hexdigest(),
+        "used": False,
+        "expires_at": (_now() + timedelta(days=INVITE_TTL_DAYS)).isoformat(),
+        "created_at": _now().isoformat(),
+    })
+    _db.password_resets.update_many({"email": email, "used": False, "id": {"$ne": rid},
+                                     "$or": [{"seq": {"$exists": False}}, {"seq": {"$lt": seq}}]},
+                                    {"$set": {"used": True, "voided": True}})
+    if _db.password_resets.find_one({"email": email, "used": False, "seq": {"$gt": seq}}, {"_id": 1}):
+        _db.password_resets.update_one({"id": rid}, {"$set": {"used": True, "voided": True}})
+        return None
+    return f"{_site_url()}/creer-mot-de-passe?token={token}"
 
 
 @router.post("/api/auth/forgot-password")
@@ -133,14 +175,17 @@ def reset_password(body: Dict[str, Any]):
     if not row or row.get("used"):
         raise HTTPException(410, "Ce lien a déjà été utilisé ou n'est plus valide — redemandez-en un.")
     if row["expires_at"] < _now().isoformat():
-        raise HTTPException(410, "Ce lien a expiré (30 min) — redemandez-en un.")
+        raise HTTPException(410, "Ce lien a expiré — redemandez-en un." if row.get("kind") == "invite"
+                            else "Ce lien a expiré (30 min) — redemandez-en un.")
 
     from services import password_policy
     password_policy.assert_valid(new)
 
     from auth import hash_password
+    # invite_pending: the super admin's « Renvoyer le lien » is for owners
+    # who never chose a password — now this one has.
     _db.users.update_one({"email": row["email"]},
-                         {"$set": {"hashed_password": hash_password(new)}})
+                         {"$set": {"hashed_password": hash_password(new)}, "$unset": {"invite_pending": ""}})
     _db.password_resets.update_many({"email": row["email"]},
                                     {"$set": {"used": True}})
     # they chose this password themselves — the forced-change flag is satisfied

@@ -10,7 +10,9 @@ import api from '../lib/api';
  * minutes, works once. Same always-visible password rules + confirm as every
  * other password screen in the product — one ritual everywhere.
  */
-export default function ResetPasswordPage() {
+export default function ResetPasswordPage({ invite = false }) {
+  // invite: /creer-mot-de-passe — the shop was created by FidClic's team and
+  // the owner chooses a first password (features/auth_reset.issue_invite).
   const [params] = useSearchParams();
   const token = params.get('token') || '';
   const [pwd, setPwd] = useState('');
@@ -49,9 +51,9 @@ export default function ResetPasswordPage() {
     return (
       <Shell>
         <div className="text-3xl mb-2">✓</div>
-        <h1 className="text-xl font-bold text-[#1C1917] mb-1">Mot de passe changé</h1>
+        <h1 className="text-xl font-bold text-[#1C1917] mb-1">{invite ? 'Mot de passe créé' : 'Mot de passe changé'}</h1>
         <p className="text-sm text-[#57534E] mb-4">
-          Vous pouvez vous connecter avec votre nouveau mot de passe.
+          {invite ? 'Connectez-vous avec votre e-mail et ce mot de passe.' : 'Vous pouvez vous connecter avec votre nouveau mot de passe.'}
         </p>
         <Link to="/login"
               className="inline-block w-full text-center text-white py-3 rounded-full font-medium"
@@ -64,9 +66,9 @@ export default function ResetPasswordPage() {
 
   return (
     <Shell>
-      <h1 className="text-xl font-bold text-[#1C1917] mb-1">Nouveau mot de passe</h1>
+      <h1 className="text-xl font-bold text-[#1C1917] mb-1">{invite ? 'Créez votre mot de passe' : 'Nouveau mot de passe'}</h1>
       <p className="text-xs text-[#8B8680] mb-4">
-        Ce lien est valable 30 minutes et ne peut servir qu'une fois.
+        {invite ? "Ce lien est valable 7 jours et ne peut servir qu'une fois." : "Ce lien est valable 30 minutes et ne peut servir qu'une fois."}
       </p>
       <form onSubmit={submit} className="space-y-3">
         {/* rules visible BEFORE typing; nodes keyed by state (translation bug) */}

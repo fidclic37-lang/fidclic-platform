@@ -93,6 +93,19 @@ def set_act_hook(fn):
     _act_hook = fn
 
 
+_terms_check = None       # email → True while the owner must accept the CGU — set by features/onboarding.py
+# before the CGU: the account itself (sign in / out, /me, password) and the
+# CGU screen's own two calls — nothing that reads or changes the business
+TERMS_OPEN = ("/api/auth/",)
+TERMS_OPEN_EXACT = ("/api/onboarding/status", "/api/onboarding/accept-terms")
+TERMS_REQUIRED = "Acceptez d'abord les Conditions Générales, la Politique de Confidentialité et le DPA de FidClic."
+
+
+def set_terms_check(fn):
+    global _terms_check
+    _terms_check = fn
+
+
 def set_tenant_check(fn):
     """features/admin_commerces.py: is this business suspended?"""
     global _tenant_check
@@ -182,6 +195,14 @@ async def get_current_user_data(request: Request) -> TokenData:
         if closed:
             # Suspendu or résilié: the check says which (admin_commerces.is_suspended).
             raise HTTPException(status_code=403, detail=closed if isinstance(closed, str) else "Ce compte est suspendu. Contactez FidClic.")
+        # A shop the super admin created: its owner uses nothing before the
+        # CGU / DPA are accepted (users.must_accept_terms) — the browser's
+        # screen alone could be skipped by calling the API. Not for the super
+        # admin's « Accéder au compte » nor the shop's team accounts.
+        if (not view_by and role == "business_owner" and _terms_check is not None
+                and not request.url.path.startswith(TERMS_OPEN) and request.url.path not in TERMS_OPEN_EXACT
+                and _terms_check(email, bool(payload.get("terms")))):
+            raise HTTPException(status_code=403, detail=TERMS_REQUIRED)
         return TokenData(email=email, role=role, tenant_id=tenant_id, sid=sid, view_by=view_by,
                          view_only=bool(payload.get("view_only")))
     except jwt.PyJWTError as e:

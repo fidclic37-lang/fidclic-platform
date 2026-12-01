@@ -5,6 +5,7 @@
  */
 import { test, expect } from '@playwright/test';
 import { signIn } from './helpers/menuOnScreen.js';
+import { addBusiness } from './helpers/addBusiness.js';
 
 const ADMIN = { email: 'admin@fidelitour.com', password: 'Fidelit0ur!Adm' };   // local seed only
 
@@ -14,11 +15,7 @@ test('a FidClic business removed from the CRM stays a business', async ({ page, 
   test.setTimeout(150_000);
   const H = await signIn(page, request, ADMIN);
   const name = `CRM Retrait ${Date.now() % 100000}`;
-  const made = await request.post('/api/admin/commerces', { headers: H, data: {
-    name, sector: 'cafe', city: 'Tours', postal_code: '37000', owner_first_name: 'Test', owner_last_name: 'Owner',
-    owner_email: `crmretrait${Date.now()}@example.test` } });
-  expect(made.ok(), await made.text()).toBeTruthy();
-  const { id: tid } = await made.json();
+  const { id: tid } = await addBusiness(request, H, { name, email: `crmretrait${Date.now()}@example.test` });
 
   await page.goto('/admin/crm/prospects');
   await page.getByPlaceholder(/Rechercher/).first().fill(name);

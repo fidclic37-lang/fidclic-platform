@@ -182,8 +182,10 @@ def check_slug(raw: str, tid: str) -> Dict[str, Any]:
     elif slug in RESERVED:
         out["reason"] = "Ce nom est réservé."
     else:
+        from services import slug_claims
         other = tenant_by_slug(slug)
-        if other and other.get("id") != tid:
+        claimed = slug_claims.owner(_db, slug)
+        if (other and other.get("id") != tid) or (claimed and claimed != tid):
             out["reason"] = "Ce nom est déjà pris par un autre commerce."
         else:
             out["available"] = True
@@ -400,6 +402,10 @@ def put_slug(body: SlugIn, request: Request = None, token_data: TokenData = Depe
         raise HTTPException(status_code=400, detail=result["reason"])
     t = _db.tenants.find_one({"id": tid}) or {}
     old, new = t.get("slug"), result["slug"]
+    from services import slug_claims
+    if old != new and not slug_claims.claim(_db, new, tid):
+        # taken between the check and now (another business made with that name)
+        raise HTTPException(status_code=400, detail="Ce nom est déjà pris par un autre commerce.")
     if old != new:
         update: Dict[str, Any] = {"$set": {"slug": new, "slug_updated_at": _now()}}
         if old:

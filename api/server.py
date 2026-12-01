@@ -2556,9 +2556,13 @@ def _issue_session(response: Response, user: Dict[str, Any], request: Request = 
             {"$set": {"meta.sid": sid, "meta.browser": s.get("browser"), "meta.os": s.get("os"), "meta.place": where}})
     except Exception as _e:
         print(f"session not recorded (non-fatal): {_e}")
+    # A shop the super admin created: the login itself says « CGU pending »,
+    # so its owner is blocked from the first request, whatever the 30 s list
+    # of flagged owners (features/onboarding.terms_pending) still holds.
     access_token = create_access_token(
         data={"sub": user["email"], "role": user["role"], "tenant_id": user.get("tenant_id"),
-              **({"sid": sid} if sid else {})}
+              **({"sid": sid} if sid else {}),
+              **({"terms": 1} if user.get("must_accept_terms") and not user.get("terms_accepted_at") else {})}
     )
     response.set_cookie(
         key="access_token",
@@ -2584,18 +2588,35 @@ def _issue_session(response: Response, user: Dict[str, Any], request: Request = 
     }
 
 
-def _unique_slug(name: str) -> str:
+def _unique_slug(name: str, tenant_id: Optional[str] = None) -> str:
+    """The join-link slug of a new (or renamed-at-step-2) business, claimed
+    for `tenant_id` so two businesses made at the same moment never share it
+    (services/slug_claims.py). One read of the slugs already used with this
+    base, not one read per number (the 300th « Café du Centre » took 1.2 s)."""
     # Strip accents first ("Café Lumière" → "cafe-lumiere", not "caf-lumi-re"):
     # the slug is the customer-facing /join/<slug> URL and most shops are French.
     import unicodedata
+    from services import slug_claims
+    tenant_id = tenant_id or f"pending-{uuid.uuid4().hex}"
     ascii_name = unicodedata.normalize("NFKD", name or "").encode("ascii", "ignore").decode()
     raw_slug = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-") or "shop"
-    slug, n = raw_slug, 2
+    pattern = f"^{re.escape(raw_slug)}(-[0-9]+)?$"
+    taken = set()
     # A name another shop had before a rename still points at that shop.
-    while db.tenants.find_one({"$or": [{"slug": slug}, {"previous_slugs": slug}]}):
-        slug = f"{raw_slug}-{n}"
+    for t in db.tenants.find({"id": {"$ne": tenant_id}, "$or": [{"slug": {"$regex": pattern}}, {"previous_slugs": {"$regex": pattern}}]},
+                             {"_id": 0, "slug": 1, "previous_slugs": 1}):
+        taken.add(t.get("slug"))
+        taken.update(p for p in (t.get("previous_slugs") or []) if re.match(pattern, p or ""))
+    taken.update(c["_id"] for c in db.slug_claims.find({"_id": {"$regex": pattern}}, {"tenant_id": 1}) if c.get("tenant_id") != tenant_id)
+    n = 1
+    while True:
+        slug = raw_slug if n == 1 else f"{raw_slug}-{n}"
         n += 1
-    return slug
+        if slug in taken:
+            continue
+        if slug_claims.claim(db, slug, tenant_id):
+            return slug
+        taken.add(slug)
 
 
 def _signup_verification_required() -> bool:
@@ -2696,7 +2717,7 @@ def register(payload: Dict[str, Any], response: Response, request: Request = Non
             biz_name = f"{first_name} {last_name}".strip() or email.split("@")[0]
         t = Tenant(
             id=tenant_id,
-            slug=_unique_slug(biz_name),
+            slug=_unique_slug(biz_name, tenant_id),
             name=biz_name,
             plan="silver",
             sector=_known_sector(payload.get("sector")),
@@ -2846,7 +2867,7 @@ def login_2fa(req: TwoFactorLogin, response: Response, request: Request = None):
 CAISSE_SESSION_DAYS = 180
 
 
-def _slide_session(response: Response, token_data: TokenData) -> Dict[str, Any]:
+def _slide_session(response: Response, token_data: TokenData, terms: bool = False) -> Dict[str, Any]:
     """Hand back a token good for another month, and refresh the cookie with
     it. Same session: the `sid` is carried over, so « Déconnecter » still ends
     this device and nothing about revocation changes."""
@@ -2865,7 +2886,8 @@ def _slide_session(response: Response, token_data: TokenData) -> Dict[str, Any]:
         except Exception:
             life, caisse = None, False
         fresh = create_access_token(data={"sub": token_data.email, "role": token_data.role,
-                                          "tenant_id": token_data.tenant_id, "sid": token_data.sid},
+                                          "tenant_id": token_data.tenant_id, "sid": token_data.sid,
+                                          **({"terms": 1} if terms else {})},
                                     expires_delta=life)
     except Exception as _e:
         print(f"session not slid (non-fatal): {_e}")
@@ -2895,6 +2917,11 @@ def get_me(token_data: TokenData = Depends(get_current_user_data), response: Res
     (lib/api.renewView). Sliding it here would quietly make it permanent."""
     user = db.users.find_one({"email": token_data.email}) or {}
     tenant = db.tenants.find_one({"id": token_data.tenant_id}) if token_data.tenant_id else None
+    # A shop the super admin created: its owner accepts the CGU / DPA on
+    # the first login (features/onboarding.accept_terms). Never for the
+    # super admin's « Accéder au compte » view — they cannot consent.
+    needs_terms = bool(user.get("must_accept_terms") and not user.get("terms_accepted_at")
+                       and not getattr(token_data, "view_by", None))
     return {
         "email": token_data.email,
         "role": token_data.role,
@@ -2904,6 +2931,7 @@ def get_me(token_data: TokenData = Depends(get_current_user_data), response: Res
         "auth_provider": user.get("auth_provider") or "password",
         "has_password": bool(user.get("hashed_password")),
         "terms_accepted": bool(user.get("terms_accepted_at")),
+        "needs_terms": needs_terms,
         "onboarding_status": (tenant or {}).get("onboarding_status", "done"),
         "tenant_name": (tenant or {}).get("name"),
         "tenant_slug": (tenant or {}).get("slug"),
@@ -2919,7 +2947,7 @@ def get_me(token_data: TokenData = Depends(get_current_user_data), response: Res
         # Team accounts: which establishments they cover, and whether that is
         # all of them ("all") or some ("partial" — data pages not open yet).
         **_team_identity(user),
-        **_slide_session(response, token_data),
+        **_slide_session(response, token_data, terms=needs_terms),
     }
 
 
@@ -13630,6 +13658,39 @@ def _drop_student_flag_once() -> None:
 
 
 _drop_student_flag_once()
+
+
+def _ask_terms_admin_owners_once() -> int:
+    """Shops the super admin created before 2026-11-30 (« Ajouter un
+    commerce » then showed a password and nobody accepted the CGU / DPA):
+    their owner is asked at the next login, like a shop created now (user,
+    2026-11-30, point 5). Owners who accepted already, owners who signed up
+    themselves and team accounts are left alone. Once, marked in
+    platform_settings with how many owners it asked. Never fatal."""
+    if _boot_marker.seeded(db):
+        return 0
+    try:
+        done = db.platform_settings.find_one({"key": "admin_owner_terms"}, {"_id": 0, "value": 1}) or {}
+        if done.get("value") == "v1":
+            return 0
+        ids = [t["id"] for t in db.tenants.find({"created_by_admin": {"$nin": [None, ""]}}, {"_id": 0, "id": 1}) if t.get("id")]
+        n = 0
+        if ids:
+            res = db.users.update_many({"tenant_id": {"$in": ids}, "role": "business_owner",
+                                        "$or": [{"terms_accepted_at": None}, {"terms_accepted_at": {"$exists": False}}],
+                                        "must_accept_terms": {"$ne": True}},
+                                       {"$set": {"must_accept_terms": True}})
+            n = int(getattr(res, "modified_count", 0) or 0)
+        db.platform_settings.update_one({"key": "admin_owner_terms"}, {"$set": {
+            "key": "admin_owner_terms", "value": "v1", "at": datetime.now(timezone.utc), "owners": n}}, upsert=True)
+        print(f"terms: {n} owners of admin-made shops will accept the CGU at their next login", flush=True)
+        return n
+    except Exception as exc:                       # noqa: BLE001 — retried at the next start
+        print(f"terms: admin-made owners not flagged ({exc})", flush=True)
+        return 0
+
+
+_ask_terms_admin_owners_once()
 
 
 def _cache_purge_once() -> None:

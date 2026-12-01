@@ -386,28 +386,146 @@ def _slug(name: str) -> str:
     return s
 
 
+def _owner_exists(email: str) -> bool:
+    return bool(_db.users.find_one({"email": email}, {"_id": 1}))
+
+
+class CommerceCreateIn(BaseModel):
+    """« Ajouter un commerce » — the sign-up's fields (RegisterPage + step 2),
+    filled by FidClic's team for the owner."""
+    name: Optional[str] = Field(None, max_length=120)
+    legal_name: Optional[str] = Field(None, max_length=160)     # defaults to name, like step 2
+    sector: Optional[str] = Field(None, max_length=40)          # one of onboarding.SECTORS
+    activity: Optional[str] = Field(None, max_length=120)
+    country: Optional[str] = Field("FR", max_length=2)
+    address_token: Optional[str] = Field(None, max_length=2000)  # from /api/admin/commerces/address-search
+    address: str = Field("", max_length=200)                   # the street, when only the city was found
+    postal_code: str = Field("", max_length=10)
+    phone: Optional[str] = Field(None, max_length=30)           # the shop's; the owner's when empty
+    owner_first_name: Optional[str] = Field(None, max_length=60)
+    owner_last_name: Optional[str] = Field(None, max_length=60)
+    owner_email: Optional[str] = Field(None, max_length=200)
+    owner_phone: Optional[str] = Field(None, max_length=30)
+
+
 @router.post("/api/admin/commerces")
-def add_commerce(body: CommerceIn, token_data: TokenData = Depends(require_admin("commerces"))):
+def add_commerce(body: CommerceCreateIn, request: Request, token_data: TokenData = Depends(require_admin("commerces"))):
+    """The same business as the sign-up link (user, 2026-11-30): a sector of
+    the list, the address from our signed search (pin on the map), the Pro AI
+    trial, the sector's reward on the card, the e-mail / phone / postal-code
+    rules, the welcome e-mail and the team's « Nouveau commerce ». Live at
+    once (no draft: FidClic's team typed it). On purpose not like sign-up: no
+    password is ever shown — the owner gets « Créer mon mot de passe » by
+    e-mail — and the CGU / DPA wait for the owner's first login
+    (must_accept_terms → /onboarding/conditions), never accepted for them."""
     import server as core
-    name, email = (body.name or "").strip(), (body.owner_email or "").strip().lower()
-    if not name or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-        raise HTTPException(status_code=400, detail="Le nom du commerce et l'email du propriétaire sont obligatoires.")
-    if _db.users.find_one({"email": email}):
+    from models import Tenant, TRIAL_PLAN
+    from features import onboarding as OB, auth_reset
+    from services import customer_fields as CF, email_check, sector_rewards
+
+    name = (body.name or "").strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=400, detail="Le nom du commerce est obligatoire (2 caractères minimum).")
+    if body.sector not in OB.SECTORS:
+        raise HTTPException(status_code=400, detail="Secteur inconnu : choisissez-en un dans la liste.")
+    place = OB._verified_place(body)
+    first, last = (body.owner_first_name or "").strip(), (body.owner_last_name or "").strip()
+    if not first or not last:
+        raise HTTPException(status_code=400, detail="Prénom et nom du propriétaire sont requis.")
+    email = email_check.clean(body.owner_email)
+    verdict = email_check.check(email)
+    if not verdict["ok"]:
+        raise HTTPException(status_code=400, detail=verdict["reason"])
+    owner_phone = CF.phone(body.owner_phone)
+    shop_phone = CF.phone(body.phone) if (body.phone or "").strip() else owner_phone
+    if _owner_exists(email):
         raise HTTPException(status_code=409, detail="Un compte existe déjà avec cet email.")
+
     tid = str(uuid.uuid4())
-    t = {"id": tid, "slug": _slug(name), "name": name, "plan": "silver", "sector": (body.sector or "").strip(),
-         "city": (body.city or "").strip(), "postal_code": (body.postal_code or "").strip(), "address": (body.address or "").strip(),
-         "phone": (body.phone or "").strip(), "website": (body.website or "").strip(), "branches": [], "is_active": True,
-         "onboarding_status": "done", "created_at": _now(), "created_by_admin": token_data.email}
-    core._start_trial(t)
-    _db.tenants.insert_one(t)
-    password = secrets.token_urlsafe(9)
-    _db.users.insert_one({"email": email, "role": "business_owner", "tenant_id": tid, "first_name": (body.owner_first_name or "").strip(),
-                          "last_name": (body.owner_last_name or "").strip(), "hashed_password": hash_password(password),
-                          "auth_provider": "password", "created_at": _now()})
+    t = Tenant(id=tid, slug=core._unique_slug(name, tid), name=name, plan=TRIAL_PLAN, sector=body.sector,
+               phone=shop_phone, address="", onboarding_status="done").model_dump()
+    t.update({"legal_name": (body.legal_name or "").strip() or name, "activity": (body.activity or "").strip() or None,
+              **OB.address_fields(place), "is_active": True, "created_at": _now(),
+              "owner_name": f"{first} {last}", "created_by_admin": token_data.email})
+    core._start_trial(t, TRIAL_PLAN)
+    user = {"email": email, "role": "business_owner", "tenant_id": tid, "first_name": first, "last_name": last,
+            "phone": owner_phone,
+            # a password nobody knows: the owner sets theirs with the e-mailed link
+            "hashed_password": hash_password(secrets.token_urlsafe(32)),
+            "auth_provider": "password", "terms_accepted_at": None, "terms_version": None,
+            "must_accept_terms": True, "invite_pending": True, "created_at": _now(), "created_by_admin": token_data.email}
+    # The owner first: users.email is unique, so of two creates racing with
+    # one e-mail (double click, two team members) only one gets past here —
+    # and the other leaves no owner-less shop behind (load lab 2026-11-30).
+    from pymongo.errors import DuplicateKeyError
+    from services import slug_claims
+    try:
+        _db.users.insert_one(dict(user))
+    except DuplicateKeyError:
+        slug_claims.release(_db, [tid])
+        raise HTTPException(status_code=409, detail="Un compte existe déjà avec cet email.")
+    try:
+        _db.tenants.insert_one(t)
+    except Exception:
+        _db.users.delete_one({"email": email, "tenant_id": tid})
+        slug_claims.release(_db, [tid])
+        raise
+    sector_rewards.apply(_db, tid, body.sector)
     core.log_audit("admin.commerce_create", actor=token_data.email, actor_type="user", target=tid, tenant_id=tid,
-                   meta={"name": name, "owner": email})
-    return {"id": tid, "owner": {"email": email, "password": password}}
+                   request=request, meta={"name": name, "owner": email, "sector": body.sector})
+    link = auth_reset.issue_invite(email)
+    sent = False
+    try:
+        from services.signup_emails import send_signup_emails
+        res = send_signup_emails(_db.tenants.find_one({"id": tid}, {"_id": 0}) or t, user, set_password_link=link)
+        sent = bool((res.get("welcome") or {}).get("sent"))
+    except Exception as exc:                     # noqa: BLE001 — a mail never undoes the shop
+        print(f"admin_commerces: welcome e-mail failed: {exc}")
+    return {"id": tid, "owner": {"email": email}, "invite": {"sent": sent}}
+
+
+@router.get("/api/admin/commerces/address-search")
+def admin_address_search(q: str = "", country: str = "FR", kind: str = "address",
+                         token_data: TokenData = Depends(require_admin("commerces", write=True))):
+    """The sign-up's address search (step 2), for « Ajouter un commerce »."""
+    from services import addresses
+    try:
+        return {"results": addresses.search(q[:200], (country or "FR")[:2], kind if kind in ("address", "city") else "address")}
+    except Exception as exc:      # noqa: BLE001 — a geocoder outage is a message, not a 500
+        print(f"admin_commerces: address search failed ({country}): {exc}")
+        raise HTTPException(status_code=503, detail="La recherche d'adresse est momentanément indisponible. Réessayez dans un instant.")
+
+
+@router.post("/api/admin/commerces/{tid}/invite")
+def resend_invite(tid: str, request: Request, token_data: TokenData = Depends(require_admin("commerces"))):
+    """A new « Créer mon mot de passe » e-mail to the shop's owner (lost,
+    expired, or the mailer was down). The earlier links stop working."""
+    from features import auth_reset
+    from services import mailer
+    from services.signup_emails import _frame, _button, _e
+    t = _db.tenants.find_one({"id": tid}, {"_id": 0, "id": 1, "name": 1})
+    if not t:
+        raise HTTPException(status_code=404, detail="Commerce introuvable.")
+    owner = _db.users.find_one({"tenant_id": tid, "role": "business_owner"}, sort=[("created_at", 1)])
+    if not owner:
+        raise HTTPException(status_code=404, detail="Ce commerce n'a pas de compte propriétaire.")
+    if not owner.get("invite_pending"):
+        # an owner with a password of their own: the link would say « Créez
+        # votre mot de passe » to someone who has one (pentest 2026-11-30)
+        raise HTTPException(status_code=409, detail="Ce propriétaire a déjà créé son mot de passe : il peut utiliser « Mot de passe oublié » sur la page de connexion.")
+    link = auth_reset.issue_invite(owner["email"])
+    if not link:
+        raise HTTPException(status_code=429, detail="Trop de liens envoyés en une heure. Réessayez plus tard.")
+    html = _frame(f"""<h1 style="font-size:22px;margin:0 0 12px">Votre accès à FidClic</h1>
+<p style="margin:0 0 14px">Bonjour {_e(owner.get("first_name")) or ""}, voici votre lien pour choisir le mot de passe de
+<b>{_e(t.get("name"))}</b> (valable 7 jours, une seule fois) :</p>
+<p style="margin:0 0 22px">{_button(_e(link), "Créer mon mot de passe")}</p>
+<p style="margin:0;font-size:13px;color:#64748B">Les liens envoyés avant celui-ci ne fonctionnent plus.</p>""")
+    res = mailer.send(to=owner["email"], subject="Créez votre mot de passe FidClic", html=html)
+    import server as core
+    core.log_audit("admin.commerce_invite", actor=token_data.email, actor_type="user", target=tid, tenant_id=tid,
+                   request=request, meta={"owner": owner["email"], "sent": bool(res.get("sent"))})
+    return {"email": owner["email"], "sent": bool(res.get("sent"))}
 
 
 @router.put("/api/admin/commerces/{tid}")

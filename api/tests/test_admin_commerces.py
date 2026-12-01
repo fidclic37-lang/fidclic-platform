@@ -175,13 +175,22 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check("zone", "bands" in A.commerce_zone("busy", token_data=ADMIN))
 
     print("\nAdd / edit / plan")
-    check("owner email required", refused(lambda: A.add_commerce(A.CommerceIn(name="X"), token_data=ADMIN), 400))
-    new = A.add_commerce(A.CommerceIn(name="Tea Palace", sector="Salon de thé", city="Tours", owner_email="Tea@Palace.fr"), token_data=ADMIN)
+    # « Ajouter un commerce » = the sign-up (2026-11-30, tests/test_admin_add_commerce.py has the full rules)
+    from services import addresses, email_check
+    email_check.domain_receives_mail = lambda d: None
+    spot = addresses.sign({"kind": "address", "country": "FR", "street": "1 Rue X", "postcode": "37000", "city": "Tours", "lat": 47.3, "lng": 0.6})
+    def mk(**kw):
+        b = {"name": "Tea Palace", "sector": "cafe", "country": "FR", "address_token": spot, "owner_first_name": "T", "owner_last_name": "P",
+             "owner_email": "Tea@Palace.fr", "owner_phone": "0611223344"}
+        b.update(kw)
+        return A.add_commerce(A.CommerceCreateIn(**b), req(), token_data=ADMIN)
+    check("owner email required", refused(lambda: mk(name="X", owner_email=""), 400))
+    new = mk()
     t = db.tenants.find_one({"id": new["id"]})
-    check("created on trial with its owner", t["subscription_status"] == "trialing" and t["slug"] == "tea-palace"
-          and db.users.find_one({"email": "tea@palace.fr"})["role"] == "business_owner" and new["owner"]["password"])
-    check("the same email twice is refused", refused(lambda: A.add_commerce(A.CommerceIn(name="Y", owner_email="tea@palace.fr"), token_data=ADMIN), 409))
-    check("slugs stay unique", A.add_commerce(A.CommerceIn(name="Tea Palace", owner_email="b@b.fr"), token_data=ADMIN)
+    check("created on trial with its owner, no password shown", t["subscription_status"] == "trialing" and t["slug"] == "tea-palace"
+          and db.users.find_one({"email": "tea@palace.fr"})["role"] == "business_owner" and "password" not in new["owner"])
+    check("the same email twice is refused", refused(lambda: mk(name="Yoga", owner_email="tea@palace.fr"), 409))
+    check("slugs stay unique", mk(owner_email="b@b.fr", owner_phone="0611223355")
           and db.tenants.count_documents({"slug": "tea-palace-2"}) == 1)
     A.edit_commerce(new["id"], A.CommerceIn(city="Amboise"), token_data=ADMIN)
     check("edited", db.tenants.find_one({"id": new["id"]})["city"] == "Amboise")
