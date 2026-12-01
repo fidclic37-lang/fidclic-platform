@@ -435,7 +435,7 @@ def _revoked(provider: str, merchant_id: Optional[str]) -> bool:
 @router.post("/api/pos/{provider}/webhook")
 async def webhook(provider: str, request: Request):
     adapter = POS.get(provider)
-    if adapter is None:
+    if adapter is None or not POS.offered(provider):
         raise HTTPException(status_code=404, detail="Caisse inconnue.")
     raw = await request.body()
     if len(raw) > MAX_BODY:
@@ -702,6 +702,8 @@ def run_due(now: Optional[datetime] = None) -> Dict[str, Any]:
     for conn in list(_db.pos_connections.find({"status": {"$in": ["connected", "error", "disconnecting"]}}, {"_id": 0})):
         if late():
             break
+        if not POS.offered(conn.get("provider")):      # its switch is off on Vercel (services/pos.SWITCHES)
+            continue
         try:
             if conn.get("status") == "disconnecting":
                 out["disconnected"] += int(_finish_disconnect(conn, now))
@@ -740,7 +742,7 @@ def run_due(now: Optional[datetime] = None) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 def _adapter_or_404(provider: str):
     a = POS.get(provider)
-    if a is None:
+    if a is None or not POS.offered(provider):
         raise _err(404, "unknown_caisse", "Caisse inconnue.")
     return a
 
@@ -776,6 +778,8 @@ def page(token_data: TokenData = Depends(require_role(READERS))):
     tid = token_data.tenant_id
     providers = []
     for n, cls in POS.adapters().items():
+        if not POS.offered(n):
+            continue
         a = cls()
         providers.append({"name": n, "label": cls.label, "configured": a.configured() and key_ok(),
                           "key_connect": bool(getattr(cls, "key_connect", False)) and key_ok(),
@@ -891,7 +895,7 @@ def connect_key(provider: str, body: KeyIn, token_data: TokenData = Depends(requ
 @router.get("/api/pos/{provider}/callback")
 def callback(provider: str, request: Request, code: str = "", state: str = "", error: str = ""):
     a = POS.get(provider)
-    if a is None:
+    if a is None or not POS.offered(provider):
         return _back(False, "caisse")
     st = _db.pos_oauth_states.find_one_and_delete({"state_hash": _h(state), "provider": a.name}) if state else None
     if not st or (_aware(st.get("expires_at")) or _now()) <= _now():
@@ -939,6 +943,8 @@ def set_locations(conn_id: str, body: Dict[str, Any] = Body(...), token_data: To
 def sync_now(conn_id: str, token_data: TokenData = Depends(require_role(OWNER))):
     _need_plan(token_data)
     c = _mine(conn_id, token_data.tenant_id)
+    if not POS.offered(c.get("provider")):
+        raise _err(404, "unknown_caisse", "Caisse inconnue.")
     now = _now()
     took = _db.pos_connections.update_one(
         {"id": conn_id, "status": "connected",

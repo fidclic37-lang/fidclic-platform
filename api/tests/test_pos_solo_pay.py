@@ -465,5 +465,73 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check("the owner removes it (SumUp too)", r.status_code == 200 and RID2 not in su["readers"]
           and all(x["id"] != RID2 for x in db.pos_connections.find_one({"id": CID})["readers"]))
 
+    print("\nThe SumUp switch (user 2026-12-01: hidden on Vercel until SUMUP_ENABLED)")
+    r = pay(barcode_id="FT-BBB222", apply=None, reward_item_id=None, expected_net=20.0)
+    check("(set-up) a payment is open on the Solo", r.status_code == 201)
+    OPEN = r.json()["payment"]["id"] if r.status_code == 201 else ""
+    opid, ot = link_of(last_checkout())
+    os.environ["VERCEL"] = "1"
+    os.environ["JWT_SECRET"] = "switch-test-" + "9" * 40               # Vercel refuses the local key: new tokens
+    OWN, STAFF = tok("o@burger.fr", "business_owner", "t1"), tok("s@burger.fr", "staff", "t1")
+    os.environ["POS_TOKENS_SECRET"] = "fidclic-dev-secret"           # as in production; opens the tokens sealed above
+    os.environ.pop("SUMUP_ENABLED", None)
+    names = [p["name"] for p in http("GET", "/api/owner/pos", bearer=OWN).json()["providers"]]
+    check("off: Paramètres › Caisse shows no SumUp, Square stays", "sumup" not in names and "square" in names)
+    n0, c0 = len(su["calls"]), len(su["checkouts"])
+    check("off: connect with a key → 404", http("POST", "/api/owner/pos/sumup/connect-key", bearer=OWN,
+                                                json={"api_key": "sup_sk_GOOD2"}).status_code == 404)
+    check("off: « SUMUP » in capitals does not slip through", http("POST", "/api/owner/pos/SUMUP/connect-key", bearer=OWN,
+                                                                  json={"api_key": "sup_sk_GOOD2"}).status_code == 404)
+    check("off: the OAuth connect → 404", http("POST", "/api/owner/pos/sumup/connect", bearer=OWN).status_code == 404)
+    r = http("GET", "/api/pos/sumup/callback?code=x&state=y")
+    check("off: the OAuth return links nothing", r.status_code == 303 and "raison=caisse" in r.headers.get("location", ""))
+    check("off: the webhook door → 404", http("POST", "/api/pos/sumup/webhook", content=b"{}").status_code == 404)
+    r = http("GET", "/api/owner/pos/terminals", bearer=STAFF)
+    check("off: the till sees no terminal (no error)", r.status_code == 200 and r.json() == {"terminals": [], "ready": False})
+    check("off: quote → 404", quote(bearer=STAFF).status_code == 404)         # (the helpers' default token is the old key's)
+    check("off: pay → 404", pay(bearer=STAFF, barcode_id="FT-BBB222", apply=None, reward_item_id=None, expected_net=20.0).status_code == 404)
+    check("off: pairing → 404", http("POST", R, bearer=OWN, json={"pairing_code": "SECOND99", "name": "X", "branch_id": "main"}).status_code == 404)
+    check("off: renaming / removing a terminal → 404",
+          http("PUT", f"{R}/{RID}", bearer=OWN, json={"name": "Y"}).status_code == 404
+          and http("DELETE", f"{R}/{RID}", bearer=OWN).status_code == 404)
+    check("off: reading / cancelling a payment → 404",
+          http("GET", f"{PAYU}/{OPEN}", bearer=STAFF).status_code == 404
+          and http("POST", f"{PAYU}/{OPEN}/cancel", bearer=STAFF).status_code == 404)
+    check("off: SumUp's answer link → 404, the payment untouched",
+          ring(opid, ot).status_code == 404 and db.pos_payments.find_one({"id": OPEN})["status"] == "waiting")
+    db.pos_payments.update_one({"id": OPEN}, {"$set": {"created_at": now - dt.timedelta(hours=25)}})
+    PAY.run_due(dt.datetime.now(dt.timezone.utc))
+    check("off: the tick leaves Solo payments alone", db.pos_payments.find_one({"id": OPEN})["status"] == "waiting")
+    night = dt.datetime.now(P.PARIS).replace(hour=23, minute=30).astimezone(dt.timezone.utc)
+    db.pos_connections.update_one({"id": CID}, {"$unset": {"last_reconcile_day": "", "reconcile_lease": ""}})
+    out = P.run_due(night)                                                      # the frame's tick, night check due
+    check("off: the frame's tick leaves the SumUp connection alone (no night check)", out["reconciled"] == 0 and out["errors"] == 0)
+    db.pos_connections.update_one({"id": CID}, {"$unset": {"manual_sync_at": ""}})
+    check("off: the owner's « Vérifier maintenant » on an old SumUp link → 404",
+          http("POST", f"/api/owner/pos/connections/{CID}/sync", bearer=OWN).status_code == 404)
+    check("off: not one call reached SumUp", len(su["calls"]) == n0 and len(su["checkouts"]) == c0)
+    for v in ("", "0", "false", "off", "no"):
+        os.environ["SUMUP_ENABLED"] = v
+        if "sumup" in [p["name"] for p in http("GET", "/api/owner/pos", bearer=OWN).json()["providers"]]:
+            break
+    else:
+        v = None
+    check("« 0 / false / off / no / empty » keep it off", v is None)
+    ons = []
+    for v in ("1", "true", "ON", " yes "):
+        os.environ["SUMUP_ENABLED"] = v
+        ons.append("sumup" in [p["name"] for p in http("GET", "/api/owner/pos", bearer=OWN).json()["providers"]])
+    check("« 1 / true / on / yes » turn it on", all(ons))
+    r = http("GET", "/api/owner/pos/terminals", bearer=STAFF)
+    check("on: the till sees its terminal again", r.status_code == 200 and any(t["id"] == RID for t in r.json()["terminals"]))
+    check("on: the open payment reads again", http("GET", f"{PAYU}/{OPEN}", bearer=STAFF).status_code == 200)
+    os.environ.pop("SUMUP_ENABLED", None)
+    os.environ.pop("VERCEL", None)
+    os.environ.pop("JWT_SECRET", None)
+    os.environ.pop("POS_TOKENS_SECRET", None)
+    OWN, STAFF = tok("o@burger.fr", "business_owner", "t1"), tok("s@burger.fr", "staff", "t1")
+    check("off Vercel (laptop, tests) SumUp needs no switch",
+          "sumup" in [p["name"] for p in http("GET", "/api/owner/pos", bearer=OWN).json()["providers"]])
+
     print(f"\n{passed} passed, {failed} failed")
     sys.exit(1 if failed else 0)

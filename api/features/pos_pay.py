@@ -99,6 +99,12 @@ def _adapter():
     return POS.get(PROVIDER)
 
 
+def _on() -> None:
+    """The SumUp switch (services/pos.offered): off, the Solo does not exist for anyone."""
+    if not POS.offered(PROVIDER):
+        raise _err(404, "unknown_caisse", "Caisse inconnue.")
+
+
 def _P():
     from features import pos_connectors as P
     return P
@@ -185,6 +191,7 @@ def _owned_conn(conn_id: str, tid: str) -> Dict[str, Any]:
 
 @router.post("/api/owner/pos/connections/{conn_id}/readers", status_code=201)
 def pair(conn_id: str, body: PairIn, token_data: TokenData = Depends(require_role(OWNER))):
+    _on()
     _P()._need_plan(token_data)
     c = _owned_conn(conn_id, token_data.tenant_id)
     branch = _check_store(token_data.tenant_id, body.branch_id)
@@ -208,6 +215,7 @@ def pair(conn_id: str, body: PairIn, token_data: TokenData = Depends(require_rol
 
 @router.put("/api/owner/pos/connections/{conn_id}/readers/{reader_id}")
 def edit_reader(conn_id: str, reader_id: str, body: ReaderEdit, token_data: TokenData = Depends(require_role(OWNER))):
+    _on()
     c = _owned_conn(conn_id, token_data.tenant_id)
     _reader(c, reader_id)
     sets: Dict[str, Any] = {}
@@ -222,6 +230,7 @@ def edit_reader(conn_id: str, reader_id: str, body: ReaderEdit, token_data: Toke
 
 @router.delete("/api/owner/pos/connections/{conn_id}/readers/{reader_id}")
 def remove_reader(conn_id: str, reader_id: str, token_data: TokenData = Depends(require_role(OWNER))):
+    _on()
     c = _P()._mine(conn_id, token_data.tenant_id)
     _reader(c, reader_id)
     if c.get("status") == "connected":
@@ -241,6 +250,8 @@ def _reader_out(r: Dict[str, Any]) -> Dict[str, Any]:
 @router.get("/api/owner/pos/terminals")
 def terminals(token_data: TokenData = Depends(require_role(TILL))):
     """The terminals this till may send an amount to: its own establishments'."""
+    if not POS.offered(PROVIDER):
+        return {"terminals": [], "ready": False}
     c = _conn(token_data.tenant_id, required=False)
     a = _adapter()
     if not c or not _P()._tenant_ok(token_data.tenant_id):
@@ -353,6 +364,7 @@ def _public(q: Dict[str, Any]) -> Dict[str, Any]:
 
 @router.post("/api/owner/pos/pay/quote")
 def quote(body: PayIn, token_data: TokenData = Depends(require_role(TILL))):
+    _on()
     return _public(_quote(body, token_data))
 
 
@@ -386,6 +398,7 @@ def _out(p: Dict[str, Any]) -> Dict[str, Any]:
 
 @router.post("/api/owner/pos/pay", status_code=201)
 def pay(body: PayIn, token_data: TokenData = Depends(require_role(TILL))):
+    _on()
     a = _adapter()
     if not a or not a.pay_ready():
         raise _err(409, "not_ready", "Le paiement sur terminal n'est pas encore ouvert.")
@@ -444,12 +457,14 @@ def _mine(pid: str, tid: str) -> Dict[str, Any]:
 
 @router.get("/api/owner/pos/pay/{pid}")
 def read(pid: str, token_data: TokenData = Depends(require_role(TILL))):
+    _on()
     p = _mine(pid, token_data.tenant_id)
     return {"payment": _out(check(p))}
 
 
 @router.post("/api/owner/pos/pay/{pid}/cancel")
 def cancel(pid: str, token_data: TokenData = Depends(require_role(TILL))):
+    _on()
     p = _mine(pid, token_data.tenant_id)
     if p.get("status") in ("sending", "waiting"):
         conn = _db.pos_connections.find_one({"id": p["conn_id"]}, {"_id": 0}) or {}
@@ -465,6 +480,8 @@ def cancel(pid: str, token_data: TokenData = Depends(require_role(TILL))):
 @router.post("/api/pos/sumup/solo/{pid}")
 async def solo_answer(pid: str, request: Request, t: str = ""):
     """SumUp's return_url. Its body only says « something changed »: SumUp is asked what."""
+    if not POS.offered(PROVIDER):
+        return JSONResponse(status_code=404, content={"detail": "not found"})
     raw = await request.body()
     p = _db.pos_payments.find_one({"id": pid}, {"_id": 0}) if re.fullmatch(r"pay_[0-9a-f]{24}", pid or "") else None
     if not p or not t or not hmac.compare_digest(_h(t), p.get("secret_hash") or ""):
@@ -609,7 +626,7 @@ def _record(p: Dict[str, Any], tx: Dict[str, Any]) -> None:
 def run_due(now: Optional[datetime] = None) -> Dict[str, Any]:
     now = now or _now()
     out = {"settled": 0, "expired": 0, "retried": 0}
-    if _db is None:
+    if _db is None or not POS.offered(PROVIDER):
         return out
     for p in list(_db.pos_payments.find({"status": {"$in": ["sending", "waiting"]}, "created_at": {"$lt": now - GIVE_UP}},
                                         {"_id": 0}).limit(TICK_MAX)):

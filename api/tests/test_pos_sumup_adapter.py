@@ -69,6 +69,22 @@ old = os.environ.pop("SUMUP_AFFILIATE_KEY")
 check("…not without the affiliate key", not SU.SumUpAdapter().pay_ready())
 os.environ["SUMUP_AFFILIATE_KEY"] = old
 
+print("\nThe switch (hidden on Vercel until SUMUP_ENABLED, user 2026-12-01)")
+os.environ.pop("VERCEL", None)
+os.environ.pop("SUMUP_ENABLED", None)
+check("on a laptop SumUp is offered without a switch", POS.offered("sumup"))
+check("…written any way (« SumUp »)", POS.offered(" SumUp "))
+check("an unknown caisse is never offered", not POS.offered("tiller") and not POS.offered("") and not POS.offered(None))
+os.environ["VERCEL"] = "1"
+check("on Vercel without the switch: hidden", not POS.offered("sumup"))
+check("…Square has no switch: always offered", POS.offered("square"))
+for v, want in (("1", True), ("true", True), ("ON", True), (" yes ", True), ("0", False), ("off", False),
+                ("no", False), ("", False), ("enabled", False), ("2", False)):
+    os.environ["SUMUP_ENABLED"] = v
+    check(f"SUMUP_ENABLED={v!r} → {'on' if want else 'off'}", POS.offered("sumup") is want)
+os.environ.pop("SUMUP_ENABLED")
+os.environ.pop("VERCEL")
+
 print("\nWhere it talks to")
 check("SumUp's one API host", a.base == "https://api.sumup.com")
 os.environ["SUMUP_API_BASE"] = "http://127.0.0.1:8899/"
