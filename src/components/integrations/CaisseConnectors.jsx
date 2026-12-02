@@ -66,7 +66,8 @@ function RewardBlock({ c, canEdit, busy, act }) {
       <p className="mt-1 text-[12.5px] text-[#64748B]">Quand un client scanné a une récompense, la caisse la déduit toute seule de l’addition. Le caissier peut retirer la remise sur la caisse si le client veut la garder pour plus tard.</p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-1.5 text-[13px] text-[#475569]">Valeur
-          <input type="number" inputMode="decimal" min="0.01" step="0.5" value={value} disabled={!canEdit || !!busy}
+          {/* step 1: the arrows move whole euros; decimals are typed (user, 2026-12-02: 16.01 → 16.51 made no sense) */}
+          <input type="number" inputMode="decimal" min="0" step="1" value={value} disabled={!canEdit || !!busy}
             onChange={(e) => setValue(e.target.value)} aria-label="Valeur de la récompense en euros"
             className="h-9 w-24 rounded-lg border border-[#DCE3EE] bg-white px-2 text-[13px]" /> €
         </label>

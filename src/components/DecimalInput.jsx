@@ -50,7 +50,7 @@ export default function DecimalInput({ value, onChange, decimals = 2, allowNegat
       {...rest}
       value={draft}
       onFocus={(e) => { focused.current = true; rest.onFocus && rest.onFocus(e); }}
-      onBlur={(e) => { focused.current = false; rest.onBlur && rest.onBlur(e); }}
+      onBlur={(e) => { focused.current = false; setDraft(toDisplay(value)); rest.onBlur && rest.onBlur(e); }}
       aria-invalid={rest['aria-invalid']}
       onChange={(e) => {
         const raw = e.target.value;

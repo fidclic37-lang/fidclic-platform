@@ -1138,7 +1138,11 @@ const ScanPage = () => {
   })();
   const autoAmount = Math.max(0, linesTotal - discount);
   // Nothing picked → 0,00 €, as the counter expects.
-  const shownAmount = manual ? amountPaid : (linesTotal > 0 ? autoAmount.toFixed(2) : '');
+  // A field the cashier touched then EMPTIED gives the hand back to the
+  // catalogue (user, 2026-12-02: products picked, « 34 € » never showed —
+  // the field had been touched once and stayed manual forever).
+  const manualShown = manual && amountPaid !== '';
+  const shownAmount = manualShown ? amountPaid : (linesTotal > 0 ? autoAmount.toFixed(2) : '');
   // a typed amount is a number of euros, 2 decimals at most, never negative —
   // refused as it is typed, not after the summary (QA R7: « abc » and « -1 »
   // reached the review step, « abc » shown as 0,00 €)
@@ -1258,7 +1262,7 @@ const ScanPage = () => {
   const registerVisit = async () => {
     if (!card) return;
     if (typedAmountError) { setStatus({ type: 'error', message: typedAmountError }); setStep('items'); return; }
-    const amount = manual ? parseFloat(amountPaid || '0') : autoAmount;
+    const amount = manualShown ? parseFloat(amountPaid || '0') : autoAmount;
     if (Number.isNaN(amount) || amount < 0) { setStatus({ type: 'error', message: 'Montant invalide.' }); return; }
     const paper = paperOn ? parseInt(paperStamps || '0', 10) || 0 : 0;
     setLoading(true); setStatus(null);
@@ -1266,7 +1270,7 @@ const ScanPage = () => {
       const { data } = await ownerAPI.scanVisit({
         barcode_id: card.customer.barcode_id,
         amount_paid: Number(amount.toFixed ? amount.toFixed(2) : amount),
-        amount_manual: manual,
+        amount_manual: manualShown,
         items: lines.length ? lines.map((l) => ({ item_id: l.id, qty: l.qty })) : undefined,
         apply: apply || undefined,
         paper_stamps: paper > 0 ? paper : undefined,
@@ -1299,8 +1303,8 @@ const ScanPage = () => {
     mq.addEventListener?.('change', on);
     return () => mq.removeEventListener?.('change', on);
   }, []);
-  const payNow = step === 'review' ? (manual ? parseFloat(amountPaid || '0') || 0 : autoAmount)
-    : (manual ? parseFloat(amountPaid || '0') || 0 : (linesTotal > 0 ? autoAmount : 0));
+  const payNow = step === 'review' ? (manualShown ? parseFloat(amountPaid || '0') || 0 : autoAmount)
+    : (manualShown ? parseFloat(amountPaid || '0') || 0 : (linesTotal > 0 ? autoAmount : 0));
   const dayFR = (iso) => { try { return new Date(iso).toLocaleDateString('fr-FR'); } catch { return ''; } };
 
   return (
@@ -1633,10 +1637,10 @@ const ScanPage = () => {
                                 className="w-full px-4 py-3 text-[16px] font-semibold text-[#0B1C3F] outline-none" />
                 </div>
                 {amountIssue && <p id="amount-error" role="alert" className="mt-1 text-[12.5px] font-medium text-[#C0392B]">{amountIssue}</p>}
-                {discount > 0 && !manual && (
+                {discount > 0 && !manualShown && (
                   <p className="mt-1 text-[12.5px] text-[#0F7A45]">{money(linesTotal)} − {money(discount)} d'offre appliquée.</p>
                 )}
-                {manual && (
+                {manualShown && (
                   <button type="button" onClick={() => { setManual(false); setAmountPaid(''); setAmountErr(null); }}
                           className="mt-1 text-[12.5px] font-semibold text-[#2F6BFF]">Revenir au montant du catalogue</button>
                 )}
@@ -1735,7 +1739,7 @@ const ScanPage = () => {
               <span className="text-[14px] font-semibold text-[#334155]">Montant payé</span>
               <span className="text-right">
                 <span className="block text-[20px] font-extrabold tabular-nums text-[#0B1C3F]">{money(manual ? parseFloat(amountPaid || '0') || 0 : autoAmount)}</span>
-                {discount > 0 && !manual && <span className="block text-[12.5px] text-[#0F7A45]">{money(linesTotal)} − {money(discount)} d'offre appliquée</span>}
+                {discount > 0 && !manualShown && <span className="block text-[12.5px] text-[#0F7A45]">{money(linesTotal)} − {money(discount)} d'offre appliquée</span>}
               </span>
             </div>
 
