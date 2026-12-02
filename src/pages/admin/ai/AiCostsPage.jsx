@@ -34,7 +34,7 @@ function Card({ label, value, sub, tone = '#0B1C3F', testid }) {
   );
 }
 
-function ShopRow({ s, onSave, onRelease }) {
+function ShopRow({ s, onSave, onRelease, canEdit }) {
   const [v, setV] = useState(s.custom_limit ? String(s.limit_eur) : '');
   const [label, fg, bg] = STATE[s.state] || STATE.ok;
   return (
@@ -48,10 +48,12 @@ function ShopRow({ s, onSave, onRelease }) {
       <td className="tabular-nums">{s.margin_pct == null ? '—' : `${s.margin_pct} %`}</td>
       <td>
         <div className="flex items-center gap-1.5">
-          <input type="number" min="0" max="1000" step="1" value={v} placeholder="défaut" aria-label={`Budget IA de ${s.name}`}
-                 onChange={(e) => setV(e.target.value)} className="w-20 rounded-md border border-[#DCE3EE] px-2 py-1 text-[12.5px]" />
-          <button type="button" onClick={() => onSave(s, v === '' ? null : Number(v))}
-                  className="rounded-md bg-[#2F6BFF] px-2.5 py-1 text-[12px] font-semibold text-white">Enregistrer</button>
+          {canEdit && (<>
+            <input type="number" min="0" max="1000" step="1" value={v} placeholder="défaut" aria-label={`Budget IA de ${s.name}`}
+                   onChange={(e) => setV(e.target.value)} className="w-20 rounded-md border border-[#DCE3EE] px-2 py-1 text-[12.5px]" />
+            <button type="button" onClick={() => onSave(s, v === '' ? null : Number(v))}
+                    className="rounded-md bg-[#2F6BFF] px-2.5 py-1 text-[12px] font-semibold text-white">Enregistrer</button>
+          </>)}
           {s.state === 'spike' && (
             <button type="button" onClick={() => onRelease(s)} className="rounded-md bg-[#FEF2F2] px-2.5 py-1 text-[12px] font-semibold text-[#B91C1C]">Débloquer</button>
           )}
@@ -61,19 +63,18 @@ function ShopRow({ s, onSave, onRelease }) {
   );
 }
 
-function Settings({ s, onSave }) {
-  const [f, setF] = useState(() => ({ ...s, plan_budgets: { ...s.plan_budgets }, cap_mode: s.cap_mode || 'auto' }));
+function Settings({ s, onSave, canEdit }) {
+  const [f, setF] = useState(() => ({ ...s, plan_budgets: { ...s.plan_budgets } }));
   const num = (k, label, step = '1') => (
     <label className="text-[12.5px] text-[#475569]">{label}
-      <input type="number" step={step} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })}
-             className="mt-1 block w-28 rounded-md border border-[#DCE3EE] px-2 py-1 text-[13px]" data-testid={`cost-set-${k}`} />
+      <input type="number" step={step} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} disabled={!canEdit}
+             className="mt-1 block w-28 rounded-md border border-[#DCE3EE] px-2 py-1 text-[13px] disabled:bg-[#F7F9FD]" data-testid={`cost-set-${k}`} />
     </label>
   );
   const save = () => onSave({
     global_day_eur: Number(f.global_day_eur), usd_eur: Number(f.usd_eur), user_per_min: Number(f.user_per_min),
     request_calls: Number(f.request_calls), trial_budget: Number(f.trial_budget),
-    cap_mode: f.cap_mode, per_shop_eur: Number(f.per_shop_eur), cap_min_eur: Number(f.cap_min_eur),
-    cap_max_eur: Number(f.cap_max_eur), shop_day_eur: Number(f.shop_day_eur),
+    shop_day_eur: Number(f.shop_day_eur),
     plan_budgets: Object.fromEntries(Object.entries(f.plan_budgets).map(([k, x]) => [k, Number(x)])),
   });
   return (
@@ -85,30 +86,21 @@ function Settings({ s, onSave }) {
         {Object.keys(PLANS).map((k) => (
           <label key={k} className="text-[12.5px] text-[#475569]">{PLANS[k]} (€/mois)
             <input type="number" min="0" max="1000" value={f.plan_budgets[k] ?? ''} onChange={(e) => setF({ ...f, plan_budgets: { ...f.plan_budgets, [k]: e.target.value } })}
-                   className="mt-1 block w-24 rounded-md border border-[#DCE3EE] px-2 py-1 text-[13px]" data-testid={`cost-plan-${k}`} />
+                   disabled={!canEdit} className="mt-1 block w-24 rounded-md border border-[#DCE3EE] px-2 py-1 text-[13px] disabled:bg-[#F7F9FD]" data-testid={`cost-plan-${k}`} />
           </label>
         ))}
-        <label className="text-[12.5px] text-[#475569]">Plafond plateforme
-          <select value={f.cap_mode} onChange={(e) => setF({ ...f, cap_mode: e.target.value })} data-testid="cost-set-cap_mode"
-                  className="mt-1 block rounded-md border border-[#DCE3EE] bg-white px-2 py-1 text-[13px]">
-            <option value="auto">Automatique (selon les commerces)</option>
-            <option value="fixed">Fixe</option>
-          </select>
-        </label>
-        {f.cap_mode === 'fixed' ? num('global_day_eur', 'Plafond fixe (€/jour, 0 = tout arrêter)', '0.5') : (
-          <>
-            {num('per_shop_eur', '€ par commerce actif', '0.5')}
-            {num('cap_min_eur', 'Plafond minimum (€/jour)')}
-            {num('cap_max_eur', 'Plafond maximum (€/jour)')}
-          </>
-        )}
+        {num('global_day_eur', 'Plafond plateforme (€/jour, 0 = tout arrêter)', '0.5')}
         {num('shop_day_eur', 'Un commerce par jour (€)', '0.5')}
         {num('usd_eur', '1 $ = … €', '0.01')}
         {num('user_per_min', 'Appels par personne et par minute')}
         {num('request_calls', 'Appels par requête')}
         {num('trial_budget', 'Essai gratuit (€/mois)')}
       </div>
-      <button type="button" onClick={save} className="mt-3 rounded-lg bg-[#2F6BFF] px-3.5 py-2 text-[13px] font-semibold text-white" data-testid="cost-settings-save">Enregistrer les limites</button>
+      {canEdit ? (
+        <button type="button" onClick={save} className="mt-3 rounded-lg bg-[#2F6BFF] px-3.5 py-2 text-[13px] font-semibold text-white" data-testid="cost-settings-save">Enregistrer les limites</button>
+      ) : (
+        <p className="mt-3 text-[12.5px] font-medium text-[#B45309]" data-testid="cost-settings-locked">Réservé au Super Admin : vous pouvez lire ces limites, pas les changer.</p>
+      )}
     </section>
   );
 }
@@ -192,12 +184,12 @@ export default function AiCostsPage() {
           <h2 className="text-[15px] font-bold text-[#0B1C3F]">Par commerce (ce mois)</h2>
           <table className="mt-2 w-full text-[13px]">
             <thead><tr className="text-left text-[#94A3B8]"><th className="py-1.5">Commerce</th><th>Offre</th><th>Coût IA</th><th>Budget</th><th>Utilisé</th><th>État</th><th>Marge</th><th>Budget IA (€/mois)</th></tr></thead>
-            <tbody>{d.shops.map((x) => <ShopRow key={`${x.tenant_id}-${x.limit_eur}`} s={x} onSave={saveShop} onRelease={release} />)}</tbody>
+            <tbody>{d.shops.map((x) => <ShopRow key={`${x.tenant_id}-${x.limit_eur}`} s={x} onSave={saveShop} onRelease={release} canEdit={!!d.can_edit} />)}</tbody>
           </table>
         </section>
       </div>
 
-      <Settings key={JSON.stringify(d.settings)} s={d.settings} onSave={saveSettings} />
+      <Settings key={JSON.stringify(d.settings)} s={d.settings} onSave={saveSettings} canEdit={!!d.can_edit} />
 
       {d.alerts.length > 0 && (
         <section className="mt-4 rounded-2xl border border-[#EDF1F7] bg-white p-4" data-testid="cost-alerts">

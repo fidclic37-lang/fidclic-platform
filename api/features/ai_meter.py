@@ -49,7 +49,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 
 from auth import TokenData
-from features.platform_access import require_admin
+from features.platform_access import require_admin, require_super
 
 router = APIRouter(tags=["ai-meter"])
 _db = None
@@ -59,13 +59,9 @@ _UNSET = object()
 DEFAULTS: Dict[str, Any] = {
     "plan_budgets": {"silver": 5.0, "gold": 10.0, "vip": 25.0, "franchise": 25.0},
     "default_budget": 5.0,          # a plan not in the list
-    # The platform's day (user, 2026-11-04): grows with the shops — active shops
-    # × per_shop_eur, between cap_min_eur and cap_max_eur. « fixed »: global_day_eur
-    # by hand (0 = every AI call stopped, the emergency switch).
-    "cap_mode": "auto",
-    "per_shop_eur": 2.0,
-    "cap_min_eur": 20.0,
-    "cap_max_eur": 200.0,
+    # The platform's day is a FIXED amount the super admin sets (user,
+    # 2026-12-02: the « active shops × € » mode was easy to inflate with fake
+    # trial shops — removed). 0 = every AI call stopped, the emergency switch.
     "global_day_eur": 20.0,
     "usd_eur": 0.92,
     "user_per_min": 30,             # model calls per user per minute
@@ -420,10 +416,10 @@ def active_shops() -> int:
 
 
 def global_cap(s: Optional[Dict[str, Any]] = None) -> float:
+    """The platform's fixed day cap. An old stored « cap_mode: auto » and its
+    knobs are simply ignored: only global_day_eur speaks."""
     s = s or settings()
-    if s.get("cap_mode") == "fixed" or _db is None:
-        return float(s["global_day_eur"])
-    return float(min(max(active_shops() * float(s["per_shop_eur"]), float(s["cap_min_eur"])), float(s["cap_max_eur"])))
+    return float(s["global_day_eur"])
 
 
 def _shop_day_cap() -> float:
@@ -802,7 +798,8 @@ def costs(token_data: TokenData = Depends(require_admin("ai"))):
     memo: Dict[Any, Any] = {"spend": spend, **{("tenant", t["id"]): t for t in tenants}}
     tok = _MEMO.set(memo)
     try:
-        return _costs(tenants)
+        # the limits are the super admin's alone (user, 2026-12-02)
+        return {**_costs(tenants), "can_edit": token_data.role == "super_admin"}
     finally:
         _MEMO.reset(tok)
 
@@ -855,8 +852,7 @@ def _costs(tenants: List[Dict[str, Any]]) -> Dict[str, Any]:
                         "calls_today": calls_today, "blocked_today": blocked_today},
             "by_day": by_day, "by_feature": by_feature, "shops": shops, "alerts": alerts,
             "settings": {k: s[k] for k in ("plan_budgets", "global_day_eur", "usd_eur", "user_per_min", "request_calls", "input_chars",
-                                           "trial_budget", "cap_mode", "per_shop_eur", "cap_min_eur", "cap_max_eur",
-                                           "shop_day_eur")}}
+                                           "trial_budget", "shop_day_eur")}}
 
 
 class ShopBudgetIn(BaseModel):
@@ -871,10 +867,6 @@ class SettingsIn(BaseModel):
     request_calls: Optional[int] = Field(None, ge=1, le=50)
     input_chars: Optional[int] = Field(None, ge=1000, le=400000)
     shop_day_share: Optional[float] = Field(None, ge=0.01, le=1)
-    cap_mode: Optional[Literal["auto", "fixed"]] = None
-    per_shop_eur: Optional[float] = Field(None, ge=0, le=100)
-    cap_min_eur: Optional[float] = Field(None, ge=0, le=1000)
-    cap_max_eur: Optional[float] = Field(None, ge=0, le=1000)
     shop_day_eur: Optional[float] = Field(None, ge=0, le=1000)
     trial_budget: Optional[float] = Field(None, ge=0, le=1000)
 
@@ -899,7 +891,7 @@ def _audit(action: str, token_data: TokenData, request: Request, target: Optiona
 
 @router.put("/api/admin/ai/costs/shops/{tenant_id}")
 def set_shop_budget(tenant_id: str, body: ShopBudgetIn, request: Request,
-                    token_data: TokenData = Depends(require_admin("ai"))):
+                    token_data: TokenData = Depends(require_super())):
     if not _db.tenants.find_one({"id": tenant_id}, {"_id": 1}):
         raise HTTPException(status_code=404, detail="Commerce introuvable")
     if body.budget_eur is None:
@@ -920,11 +912,8 @@ def release_spike(tenant_id: str, request: Request, token_data: TokenData = Depe
 
 
 @router.put("/api/admin/ai/costs/settings")
-def set_settings(body: SettingsIn, request: Request, token_data: TokenData = Depends(require_admin("ai"))):
+def set_settings(body: SettingsIn, request: Request, token_data: TokenData = Depends(require_super())):
     upd = {k: v for k, v in body.model_dump().items() if v is not None}
-    after = {**settings(), **upd}
-    if float(after["cap_min_eur"]) > float(after["cap_max_eur"]):
-        raise HTTPException(status_code=422, detail="Le plancher du plafond dépasse son maximum.")
     if "plan_budgets" in upd:
         upd["plan_budgets"] = {**settings()["plan_budgets"], **{k: float(x) for k, x in upd["plan_budgets"].items()}}
     if upd:
