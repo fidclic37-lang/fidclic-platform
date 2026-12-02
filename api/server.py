@@ -5262,36 +5262,10 @@ def _items_to_amount(tenant_id: str, items: Optional[List[Dict[str, Any]]]) -> t
 MAX_VISIT_AMOUNT = 100000.0
 
 
-@app.post("/api/owner/scan")
-def scan_visit(
-    req: ScanRequest,
-    # Staff accounts exist SPECIFICALLY to run this endpoint. The owner + manager
-    # can of course scan too.
-    token_data: TokenData = Depends(require_role(["business_owner", "administrateur", "manager", "staff"])),
-):
-    """Scan visit — record timestamp and update customer.
-
-    Top-level try/except below: catches any unhandled exception from the
-    scan flow and returns a non-Vercel-boilerplate 500 with the actual
-    error class + message + a short traceback. Without this, a crash here
-    surfaces only as Vercel's generic 'A server error has occurred' which
-    is impossible to debug remotely.
-    """
-    # QA F20 (2026-10-09): an amount is a payment — never negative. The till
-    # refuses it on screen; the server refuses it too, whatever sends it (a
-    # negative amount lowered the client's spend and, on a cashback card,
-    # took points away).
-    try:
-        _amount = float(req.amount_paid if req.amount_paid is not None else 0)
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="Montant invalide.")
-    if _amount != _amount or _amount in (float("inf"), float("-inf")):
-        raise HTTPException(status_code=400, detail="Montant invalide.")
-    if _amount < 0:
-        raise HTTPException(status_code=400, detail="Le montant ne peut pas être négatif.")
-    if _amount > MAX_VISIT_AMOUNT:
-        raise HTTPException(status_code=400,
-                            detail=f"Montant trop élevé (maximum {MAX_VISIT_AMOUNT:,.0f} €).".replace(",", " "))
+def _scan_gate(req: "ScanRequest", token_data: "TokenData") -> None:
+    """What a till must pass before a visit is written: the till's code, and the
+    visit's establishment (req.branch_id is set to it). Shared with the SumUp Solo
+    payment (features/pos_pay), which checks it BEFORE the card is charged."""
     # The visit's establishment (user, 2026-10-12): it counts where it is
     # scanned. With several open establishments one must be named — the owner
     # any of them, an administrateur one of its own, a manager / employé its
@@ -5326,6 +5300,39 @@ def scan_visit(
                 raise HTTPException(status_code=403, detail="Cet établissement ne fait pas partie de votre accès.")
             else:
                 raise HTTPException(status_code=400, detail="Choisissez l'établissement où a lieu le passage.")
+
+
+@app.post("/api/owner/scan")
+def scan_visit(
+    req: ScanRequest,
+    # Staff accounts exist SPECIFICALLY to run this endpoint. The owner + manager
+    # can of course scan too.
+    token_data: TokenData = Depends(require_role(["business_owner", "administrateur", "manager", "staff"])),
+):
+    """Scan visit — record timestamp and update customer.
+
+    Top-level try/except below: catches any unhandled exception from the
+    scan flow and returns a non-Vercel-boilerplate 500 with the actual
+    error class + message + a short traceback. Without this, a crash here
+    surfaces only as Vercel's generic 'A server error has occurred' which
+    is impossible to debug remotely.
+    """
+    # QA F20 (2026-10-09): an amount is a payment — never negative. The till
+    # refuses it on screen; the server refuses it too, whatever sends it (a
+    # negative amount lowered the client's spend and, on a cashback card,
+    # took points away).
+    try:
+        _amount = float(req.amount_paid if req.amount_paid is not None else 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Montant invalide.")
+    if _amount != _amount or _amount in (float("inf"), float("-inf")):
+        raise HTTPException(status_code=400, detail="Montant invalide.")
+    if _amount < 0:
+        raise HTTPException(status_code=400, detail="Le montant ne peut pas être négatif.")
+    if _amount > MAX_VISIT_AMOUNT:
+        raise HTTPException(status_code=400,
+                            detail=f"Montant trop élevé (maximum {MAX_VISIT_AMOUNT:,.0f} €).".replace(",", " "))
+    _scan_gate(req, token_data)
     try:
         result = _scan_visit_impl(req, token_data)
         # API & Intégrations: visit.created (and reward.unlocked when this very
@@ -5488,7 +5495,8 @@ def scan_preview(barcode: str,
 
 
 def _apply_to_visit(choice: str, token_data: "TokenData", cust: dict,
-                    branch_id: Optional[str]) -> Dict[str, Any]:
+                    branch_id: Optional[str], hold_id: Optional[str] = None,
+                    reward_value_eur: Optional[float] = None) -> Dict[str, Any]:
     """Hand over the one offer or reward the till picked, once the visit is
     written. A card or a balance completed by THIS visit is refused here: its
     reward is for the next visit (user, 2026-11-04, was on the spot 2026-10-13).
@@ -5507,7 +5515,10 @@ def _apply_to_visit(choice: str, token_data: "TokenData", cust: dict,
                            by=getattr(token_data, "email", None), branch_id=branch_id)
             return {"kind": "offer", "ok": True, "label": camp.get("name")}
         if kind == "card":
-            out = redeem_reward(RedeemRewardRequest(customer_id=cust["id"]), token_data)
+            # a SumUp Solo payment held the reward while the card paid, and took
+            # what it is worth off the amount (features/pos_pay)
+            out = redeem_reward(RedeemRewardRequest(customer_id=cust["id"], hold_id=hold_id,
+                                                    reward_value_eur=reward_value_eur), token_data)
             return {"kind": "card", "ok": True, "label": (out or {}).get("reward_name")}
         if kind == "defi":
             from features import defis as _defis
@@ -5520,7 +5531,8 @@ def _apply_to_visit(choice: str, token_data: "TokenData", cust: dict,
     return {"kind": kind or "?", "ok": False, "error": "Choix inconnu."}
 
 
-def _scan_visit_impl(req: "ScanRequest", token_data: "TokenData"):
+def _scan_visit_impl(req: "ScanRequest", token_data: "TokenData", reward_hold_id: Optional[str] = None,
+                     reward_value_eur: Optional[float] = None):
     """MINIMAL fast-path scan — does the essentials inline, defers every
     optional side effect to a best-effort try/except so a single bad
     customer record can't 500 the till."""
@@ -5844,7 +5856,8 @@ def _scan_visit_impl(req: "ScanRequest", token_data: "TokenData"):
 
     # The visit exists now, so the card counts it: what the till chose is
     # handed over against the figures of AFTER this visit.
-    applied = _apply_to_visit(req.apply, token_data, cust, req.branch_id) if req.apply else None
+    applied = (_apply_to_visit(req.apply, token_data, cust, req.branch_id, hold_id=reward_hold_id,
+                               reward_value_eur=reward_value_eur) if req.apply else None)
 
     # ---- ALL OPTIONAL SIDE EFFECTS BELOW — wrapped, never block response ----
     # Parrainage — this may be the visit the referral was waiting for. Points

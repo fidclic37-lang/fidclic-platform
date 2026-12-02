@@ -46,6 +46,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -54,6 +55,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel, Field
 
 from auth import TokenData, require_role
 from services import pos as POS
@@ -168,7 +170,16 @@ def _open(conn: Dict[str, Any]) -> Dict[str, str]:
 
 
 def _token(conn: Dict[str, Any]) -> str:
-    t = _open(conn).get("access_token")
+    toks = _open(conn)
+    exp = _aware(conn.get("expires_at"))
+    if toks.get("access_token") and toks.get("refresh_token") and exp and exp < _now() + timedelta(minutes=2):
+        # a one-hour token (SumUp) used between two ticks: fresh one first
+        _refresh(conn, _now())
+        conn.update(_db.pos_connections.find_one({"id": conn["id"]}, {"_id": 0}) or {})
+        toks = _open(conn)
+        if conn.get("status") != "connected":
+            raise PosError("Connexion à la caisse perdue : reconnectez-la.", code="reconnect")
+    t = toks.get("access_token")
     if not t:
         raise PosError("Connexion à la caisse perdue : reconnectez-la.", code="reconnect")
     return t
@@ -424,7 +435,7 @@ def _revoked(provider: str, merchant_id: Optional[str]) -> bool:
 @router.post("/api/pos/{provider}/webhook")
 async def webhook(provider: str, request: Request):
     adapter = POS.get(provider)
-    if adapter is None:
+    if adapter is None or not POS.offered(provider):
         raise HTTPException(status_code=404, detail="Caisse inconnue.")
     raw = await request.body()
     if len(raw) > MAX_BODY:
@@ -484,6 +495,8 @@ def sync_customers(conn_id: str, limit: int = SYNC_PER_TICK, budget_s: float = 6
     if not conn or not _tenant_ok(conn["tenant_id"]):
         return 0
     adapter = POS.get(conn["provider"])
+    if not getattr(adapter, "customers", True):          # SumUp: no customers to push
+        return 0
     t0 = _now()
     linked = {l["customer_id"] for l in _db.pos_customer_links.find({"conn_id": conn_id}, {"_id": 0, "customer_id": 1})}
     rows = []
@@ -596,7 +609,7 @@ def _refresh(conn: Dict[str, Any], now: datetime) -> None:
     except PosError as e:
         if e.code in ("unauthorized", "reconnect", "no_token") or (e.status and 400 <= e.status < 500):
             _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"status": "error", "error": {
-                "code": "reconnect", "message": "Square ne nous laisse plus lire vos ventes : reconnectez la caisse.", "at": now}}})
+                "code": "reconnect", "message": f"{adapter.label} ne nous laisse plus lire vos ventes : reconnectez la caisse.", "at": now}}})
         else:
             _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"error": {"code": "refresh_later", "message": str(e)[:160], "at": now}}})
         return
@@ -689,6 +702,8 @@ def run_due(now: Optional[datetime] = None) -> Dict[str, Any]:
     for conn in list(_db.pos_connections.find({"status": {"$in": ["connected", "error", "disconnecting"]}}, {"_id": 0})):
         if late():
             break
+        if not POS.offered(conn.get("provider")):      # its switch is off on Vercel (services/pos.SWITCHES)
+            continue
         try:
             if conn.get("status") == "disconnecting":
                 out["disconnected"] += int(_finish_disconnect(conn, now))
@@ -696,7 +711,8 @@ def run_due(now: Optional[datetime] = None) -> Dict[str, Any]:
             if not conn.get("tokens_sealed"):              # taken away inside Square: nothing to ask until reconnected
                 continue
             exp = _aware(conn.get("expires_at"))
-            if exp and exp < now + REFRESH_BEFORE:
+            ahead = getattr(POS.get(conn["provider"]), "refresh_before", REFRESH_BEFORE)   # SumUp: one-hour tokens
+            if exp and exp < now + ahead and _open(conn).get("refresh_token"):
                 _refresh(conn, now)
                 out["refreshed"] += 1
                 conn = _db.pos_connections.find_one({"id": conn["id"]}, {"_id": 0}) or conn
@@ -712,6 +728,12 @@ def run_due(now: Optional[datetime] = None) -> Dict[str, Any]:
         except Exception as e:
             out["errors"] += 1
             _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"error": {"code": "tick", "message": str(e)[:160], "at": now}}})
+    try:                                               # Solo payments whose answer never came
+        from features import pos_pay as _PAY
+        out["payments"] = _PAY.run_due(now)
+    except Exception as e:
+        out["errors"] += 1
+        print(f"pos: payments: {e}")
     return out
 
 
@@ -720,7 +742,7 @@ def run_due(now: Optional[datetime] = None) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 def _adapter_or_404(provider: str):
     a = POS.get(provider)
-    if a is None:
+    if a is None or not POS.offered(provider):
         raise _err(404, "unknown_caisse", "Caisse inconnue.")
     return a
 
@@ -744,14 +766,25 @@ def _conn_out(c: Dict[str, Any]) -> Dict[str, Any]:
             "customers_linked": _db.pos_customer_links.count_documents({"conn_id": c["id"]}),
             "today": {"tickets": _db.pos_tickets.count_documents(tick),
                       "matched": _db.pos_tickets.count_documents({**tick, "status": "matched"})},
-            "failed_events": _db.pos_events.count_documents({"conn_id": c["id"], "state": "failed"})}
+            "failed_events": _db.pos_events.count_documents({"conn_id": c["id"], "state": "failed"}),
+            "via": "key" if c.get("via") == "key" else "oauth",
+            "readers": [{"id": r.get("id"), "name": r.get("name"), "model": r.get("model"), "branch_id": r.get("branch_id")}
+                        for r in c.get("readers") or [] if isinstance(r, dict)]}
 
 
 @router.get("/api/owner/pos")
 def page(token_data: TokenData = Depends(require_role(READERS))):
     _need_plan(token_data)
     tid = token_data.tenant_id
-    providers = [{"name": n, "label": cls.label, "configured": cls().configured() and key_ok()} for n, cls in POS.adapters().items()]
+    providers = []
+    for n, cls in POS.adapters().items():
+        if not POS.offered(n):
+            continue
+        a = cls()
+        providers.append({"name": n, "label": cls.label, "configured": a.configured() and key_ok(),
+                          "key_connect": bool(getattr(cls, "key_connect", False)) and key_ok(),
+                          "terminal": bool(getattr(cls, "terminal", False)),
+                          "pay_ready": bool(getattr(a, "pay_ready", lambda: False)())})
     conns = [_conn_out(c) for c in _db.pos_connections.find({"tenant_id": tid, "status": {"$in": ["connected", "error"]}}, {"_id": 0})]
     return {"providers": providers, "connections": conns, "stores": _stores(tid)}
 
@@ -789,10 +822,80 @@ def _back(ok: bool, why: str = "") -> RedirectResponse:
     return resp
 
 
+def _link(a, tid: str, tok: Dict[str, Any], by: Optional[str], via: str) -> Optional[str]:
+    """The caisse account → this business (OAuth or a key). None when linked, else why not."""
+    mid = tok.get("merchant_id")
+    other = _db.pos_connections.find_one({"provider": a.name, "merchant_id": mid, "status": {"$ne": "disconnected"},
+                                          "tenant_id": {"$ne": tid}}, {"_id": 0, "id": 1})
+    if not mid or other:
+        if via == "oauth":
+            a.revoke(tok["access_token"])
+        return "deja_liee"
+    try:
+        name = a.merchant_name(tok["access_token"])
+        locs = a.list_locations(tok["access_token"])
+    except PosError:
+        name, locs = a.label, []
+    stores = _stores(tid)
+    now = _now()
+    mine = _db.pos_connections.find_one({"tenant_id": tid, "provider": a.name}, {"_id": 0})
+    fields = {"tenant_id": tid, "provider": a.name, "label": a.label, "merchant_id": mid, "merchant_name": name, "locations": locs,
+              "default_branch": stores[0]["id"] if stores else None, "tokens_sealed": _seal(tok), "expires_at": tok.get("expires_at"),
+              "status": "connected", "error": None, "connected_by": by, "updated_at": now, "via": via,
+              "scopes": list(getattr(a, "scopes", []) or [])}
+    if mine:
+        keep = {k: v for k, v in (mine.get("location_map") or {}).items() if any(l["id"] == k for l in locs)}
+        if mine.get("merchant_id") != mid:          # another SumUp account: its terminals are not this one's
+            fields["readers"] = []
+        _db.pos_connections.update_one({"id": mine["id"]}, {"$set": {**fields, "location_map": keep}})
+        cid = mine["id"]
+    else:
+        cid = "pos_" + uuid.uuid4().hex[:16]
+        _db.pos_connections.insert_one({"id": cid, "created_at": now, "location_map": {}, **fields})
+    try:                                             # the regulars go to the caisse now, the rest with the tick
+        sync_customers(cid, limit=CONNECT_PUSH, budget_s=8)
+    except Exception as e:
+        print(f"pos: first push left to the tick: {e}")
+    try:
+        import server as core
+        core.log_audit("pos.connect", actor=by, actor_type="user", tenant_id=tid, target=cid, meta={"provider": a.name, "via": via})
+    except Exception:
+        pass
+    return None
+
+
+class KeyIn(BaseModel):
+    api_key: str = Field(..., min_length=8, max_length=300)
+
+
+@router.post("/api/owner/pos/{provider}/connect-key")
+def connect_key(provider: str, body: KeyIn, token_data: TokenData = Depends(require_role(OWNER))):
+    """SumUp: the owner pastes an API key made in their SumUp account (Développeurs › Clés API)
+    — what lets a shop link its Solo before FidClic's OAuth app is approved."""
+    a = _adapter_or_404(provider)
+    _need_plan(token_data)
+    if not getattr(a, "key_connect", False) or not key_ok():
+        raise _err(409, "not_configured", f"{a.label} ne se connecte pas avec une clé.")
+    key = body.api_key.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_\-\.]{8,300}", key):
+        raise _err(400, "bad_key", "Clé API invalide : copiez-la telle quelle depuis votre compte " + a.label + ".")
+    try:
+        me = a.whoami(key)
+    except PosError as e:
+        if e.code in ("unauthorized", "not_found", "no_merchant") or (e.status and 400 <= e.status < 500):
+            raise _err(400, "bad_key", f"{a.label} ne reconnaît pas cette clé.")
+        raise _err(502, "unreachable", f"{a.label} ne répond pas : réessayez dans un instant.")
+    why = _link(a, token_data.tenant_id, {"access_token": key, "refresh_token": "", "expires_at": None,
+                                          "merchant_id": me["merchant_code"]}, token_data.email, via="key")
+    if why == "deja_liee":
+        raise _err(409, "already_linked", "Ce compte " + a.label + " est déjà relié à un autre commerce FidClic.")
+    return {"ok": True}
+
+
 @router.get("/api/pos/{provider}/callback")
 def callback(provider: str, request: Request, code: str = "", state: str = "", error: str = ""):
     a = POS.get(provider)
-    if a is None:
+    if a is None or not POS.offered(provider):
         return _back(False, "caisse")
     st = _db.pos_oauth_states.find_one_and_delete({"state_hash": _h(state), "provider": a.name}) if state else None
     if not st or (_aware(st.get("expires_at")) or _now()) <= _now():
@@ -809,40 +912,9 @@ def callback(provider: str, request: Request, code: str = "", state: str = "", e
         tok = a.exchange_code(code)
     except PosError:
         return _back(False, "code")
-    mid = tok.get("merchant_id")
-    other = _db.pos_connections.find_one({"provider": a.name, "merchant_id": mid, "status": {"$ne": "disconnected"},
-                                          "tenant_id": {"$ne": tid}}, {"_id": 0, "id": 1})
-    if not mid or other:
-        a.revoke(tok["access_token"])
-        return _back(False, "deja_liee")
-    try:
-        name = a.merchant_name(tok["access_token"])
-        locs = a.list_locations(tok["access_token"])
-    except PosError:
-        name, locs = a.label, []
-    stores = _stores(tid)
-    now = _now()
-    mine = _db.pos_connections.find_one({"tenant_id": tid, "provider": a.name}, {"_id": 0})
-    fields = {"tenant_id": tid, "provider": a.name, "label": a.label, "merchant_id": mid, "merchant_name": name, "locations": locs,
-              "default_branch": stores[0]["id"] if stores else None, "tokens_sealed": _seal(tok), "expires_at": tok["expires_at"],
-              "status": "connected", "error": None, "connected_by": st.get("by"), "updated_at": now,
-              "scopes": list(getattr(a, "scopes", []) or [])}
-    if mine:
-        keep = {k: v for k, v in (mine.get("location_map") or {}).items() if any(l["id"] == k for l in locs)}
-        _db.pos_connections.update_one({"id": mine["id"]}, {"$set": {**fields, "location_map": keep}})
-        cid = mine["id"]
-    else:
-        cid = "pos_" + uuid.uuid4().hex[:16]
-        _db.pos_connections.insert_one({"id": cid, "created_at": now, "location_map": {}, **fields})
-    try:                                             # the regulars go to Square now, the rest with the tick
-        sync_customers(cid, limit=CONNECT_PUSH, budget_s=8)
-    except Exception as e:
-        print(f"pos: first push left to the tick: {e}")
-    try:
-        import server as core
-        core.log_audit("pos.connect", actor=st.get("by"), actor_type="user", tenant_id=tid, target=cid, meta={"provider": a.name})
-    except Exception:
-        pass
+    why = _link(a, tid, tok, st.get("by"), via="oauth")
+    if why:
+        return _back(False, why)
     return _back(True)
 
 
@@ -871,6 +943,8 @@ def set_locations(conn_id: str, body: Dict[str, Any] = Body(...), token_data: To
 def sync_now(conn_id: str, token_data: TokenData = Depends(require_role(OWNER))):
     _need_plan(token_data)
     c = _mine(conn_id, token_data.tenant_id)
+    if not POS.offered(c.get("provider")):
+        raise _err(404, "unknown_caisse", "Caisse inconnue.")
     now = _now()
     took = _db.pos_connections.update_one(
         {"id": conn_id, "status": "connected",
