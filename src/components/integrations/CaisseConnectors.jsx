@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, AlertTriangle, Loader2, RotateCw, Unplug, Store, ExternalLink } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Loader2, RotateCw, Unplug, Store, ExternalLink, Gift } from 'lucide-react';
 import { ownerAPI } from '../../lib/api';
 
 /* Paramètres › API & Intégrations › Caisse (api/features/pos_connectors.py).
@@ -25,6 +25,58 @@ function Status({ c }) {
     return <span className="inline-flex items-center gap-1 rounded-md bg-[#E7F7EE] px-2 py-0.5 text-[12px] font-semibold text-[#0F8B58]"><CheckCircle2 size={13} /> Connectée</span>;
   }
   return <span className="inline-flex items-center gap-1 rounded-md bg-[#FEF2F2] px-2 py-0.5 text-[12px] font-semibold text-[#B91C1C]"><AlertTriangle size={13} /> À reconnecter</span>;
+}
+
+/* « Récompense à la caisse » : quand un client a une récompense gagnée, la
+   caisse la déduit toute seule de l'addition (groupe client + remise
+   automatique côté Square). Le caissier peut retirer la remise sur la caisse
+   si le client préfère la garder pour plus tard. */
+function RewardBlock({ c, canEdit, busy, act }) {
+  const r = c.reward || {};
+  const [value, setValue] = useState(r.value_eur ?? '');
+  const [label, setLabel] = useState(r.label || 'Récompense fidélité');
+  if (c.provider !== 'square' || c.status !== 'connected') return null;
+  const save = (on) => act(`reward-${c.id}`, () => ownerAPI.posSetReward(c.id, on
+    ? { on: true, value_eur: parseFloat(String(value).replace(',', '.')), label }
+    : { on: false }),
+  on ? 'Récompense à la caisse activée : la remise s’appliquera toute seule.' : 'Récompense à la caisse désactivée.');
+  return (
+    <div className="mt-4 rounded-xl border border-[#EDF1F7] bg-[#FBFCFF] p-3" data-testid={`reward-${c.provider}`}>
+      <p className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[#0B1C3F]"><Gift size={15} /> Récompense à la caisse
+        {r.on && <span className="ml-1 rounded-md bg-[#E7F7EE] px-2 py-0.5 text-[11.5px] font-semibold text-[#0F8B58]">Activée</span>}
+      </p>
+      <p className="mt-1 text-[12.5px] text-[#64748B]">Quand un client scanné a une récompense, la caisse la déduit toute seule de l’addition. Le caissier peut retirer la remise sur la caisse si le client veut la garder pour plus tard.</p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-1.5 text-[13px] text-[#475569]">Valeur
+          <input type="number" inputMode="decimal" min="0.01" step="0.5" value={value} disabled={!canEdit || !!busy}
+            onChange={(e) => setValue(e.target.value)} aria-label="Valeur de la récompense en euros"
+            className="h-9 w-24 rounded-lg border border-[#DCE3EE] bg-white px-2 text-[13px]" /> €
+        </label>
+        <label className="flex items-center gap-1.5 text-[13px] text-[#475569]">Nom sur le ticket
+          <input type="text" maxLength={60} value={label} disabled={!canEdit || !!busy}
+            onChange={(e) => setLabel(e.target.value)} aria-label="Nom de la remise sur le ticket"
+            className="h-9 w-44 rounded-lg border border-[#DCE3EE] bg-white px-2 text-[13px]" />
+        </label>
+        {canEdit && (
+          <>
+            <button type="button" disabled={!!busy || !value} onClick={() => save(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-[13px] font-medium text-white disabled:opacity-50" style={{ background: BLUE }}>
+              {busy === `reward-${c.id}` ? <Loader2 size={14} className="animate-spin" /> : <Gift size={14} />} {r.on ? 'Enregistrer' : 'Activer'}
+            </button>
+            {r.on && (
+              <button type="button" disabled={!!busy} onClick={() => save(false)}
+                className="inline-flex h-9 items-center rounded-lg border border-[#DCE3EE] bg-white px-3 text-[13px] font-medium text-[#64748B]">Désactiver</button>
+            )}
+          </>
+        )}
+      </div>
+      {r.on && (
+        <p className="mt-2 text-[12px] text-[#94A3B8]" translate="no">
+          {r.members || 0} client(s) avec une récompense prête · {r.redeemed_today || 0} utilisée(s) aujourd’hui{r.refused_today ? ` · ${r.refused_today} refus (déjà utilisée ou pas encore disponible)` : ''}
+        </p>
+      )}
+    </div>
+  );
 }
 
 export default function CaisseConnectors({ canEdit = true }) {
@@ -98,6 +150,8 @@ export default function CaisseConnectors({ canEdit = true }) {
             ))}
           </div>
           <p className="mt-2 text-[12px] text-[#94A3B8]">Dernière vente reçue : {when(c.last_ticket_at)} · vérification de nuit : {c.last_reconcile_day || 'pas encore'}</p>
+
+          <RewardBlock key={`${c.id}-${c.reward?.on ? 'on' : 'off'}`} c={c} canEdit={canEdit} busy={busy} act={act} />
 
           {c.locations.length > 0 && (
             <div className="mt-4">

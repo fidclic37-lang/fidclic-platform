@@ -18,6 +18,9 @@ const SIG_KEY = process.env.SQUARE_WEBHOOK_SIGNATURE_KEY || '';
 
 let fake;
 const refs = {};             // Square customer id → reference id (the card's code)
+const groups = {};           // group id → Set(customer ids) — « Récompense à la caisse »
+const catalog = {};          // catalog object id → object (discount, product set, pricing rule)
+const orders = {};           // order id → order (its discounts tell FidClic a reward was applied)
 
 test.skip(!SQ_PORT || !SIG_KEY, 'needs the Square stand-in env (see the header)');
 
@@ -40,6 +43,27 @@ test.beforeAll(async () => {
         for (const [k, v] of Object.entries(j.customers || {})) { refs[`SQ-${k}`] = v.reference_id; out[k] = { customer: { id: `SQ-${k}` } }; }
         return send(200, { responses: out });
       }
+      if (path === '/v2/customers/groups' && req.method === 'POST') {
+        groups['E2E-GRP'] = groups['E2E-GRP'] || new Set();
+        return send(200, { group: { id: 'E2E-GRP', name: (j.group || {}).name } });
+      }
+      const gm = path.match(/^\/v2\/customers\/([^/]+)\/groups\/([^/]+)$/);
+      if (gm && req.method === 'PUT') { (groups[gm[2]] = groups[gm[2]] || new Set()).add(gm[1]); return send(200, {}); }
+      if (gm && req.method === 'DELETE') { if (groups[gm[2]]) groups[gm[2]].delete(gm[1]); return send(200, {}); }
+      if (path === '/v2/catalog/batch-upsert') {
+        const mappings = []; const out = [];
+        for (const b of j.batches || []) for (const o of b.objects || []) {
+          let id = o.id;
+          if (String(id).startsWith('#')) { id = { DISCOUNT: 'DISC-E2E', PRODUCT_SET: 'PSET-E2E', PRICING_RULE: 'RULE-E2E' }[o.type] || `OBJ-${Date.now()}`; mappings.push({ client_object_id: o.id, object_id: id }); }
+          catalog[id] = { ...o, id, version: ((catalog[id] || {}).version || 0) + 1 };
+          out.push(catalog[id]);
+        }
+        return send(200, { objects: out, id_mappings: mappings });
+      }
+      if (path === '/v2/catalog/batch-retrieve') return send(200, { objects: (j.object_ids || []).map((i) => catalog[i]).filter(Boolean) });
+      if (path === '/v2/catalog/batch-delete') { for (const i of j.object_ids || []) delete catalog[i]; return send(200, { deleted_object_ids: j.object_ids || [] }); }
+      const om = path.match(/^\/v2\/orders\/([^/]+)$/);
+      if (om) return orders[om[1]] ? send(200, { order: orders[om[1]] }) : send(404, { errors: [{ code: 'NOT_FOUND' }] });
       if (path.startsWith('/v2/customers/')) {
         const id = path.split('/').pop();
         return refs[id] ? send(200, { customer: { id, reference_id: refs[id] } }) : send(404, { errors: [{ code: 'NOT_FOUND' }] });
@@ -146,12 +170,39 @@ test('Square: connect, map the stores, a scanned sale arrives, disconnect', asyn
   await expect(tiles.getByText('Tickets aujourd’hui').locator('..')).toContainText('1');
   await expect(tiles.getByText('Avec une carte FidClic').locator('..')).toContainText('1');
 
-  // 6. a forged connect link is refused, with a plain sentence
+  // 6. « Récompense à la caisse » : on at 5 €, Square applies it on a sale, the page counts it
+  const reward = page.getByTestId('reward-square');
+  await expect(reward).toBeVisible();
+  await reward.getByLabel('Valeur de la récompense en euros').fill('5');
+  await reward.getByRole('button', { name: /Activer/ }).click();
+  await expect(page.getByRole('status')).toContainText('Récompense à la caisse activée');
+  await expect(reward).toContainText('Activée');
+  expect(catalog['RULE-E2E'], 'Square got the automatic pricing rule').toBeTruthy();
+  expect((catalog['DISC-E2E'] || {}).discount_data?.amount_money?.amount, '…and the 5 € discount').toBe(500);
+
+  orders['E2E-ORD-1'] = { id: 'E2E-ORD-1', state: 'COMPLETED',
+    discounts: [{ uid: 'd1', catalog_object_id: 'DISC-E2E', applied_money: { amount: 500, currency: 'EUR' } }] };
+  const payR = `E2E-PAY-R-${Date.now()}`;
+  const eventR = JSON.stringify({ merchant_id: 'E2E-MERCH', type: 'payment.updated', event_id: `ev-${payR}`, created_at: new Date().toISOString(),
+    data: { type: 'payment', id: payR, object: { payment: { id: payR, status: 'COMPLETED', amount_money: { amount: 900, currency: 'EUR' },
+      location_id: 'LOC-B', customer_id: sqCustomer, order_id: 'E2E-ORD-1', created_at: new Date().toISOString() } } } });
+  const sigR = crypto.createHmac('sha256', SIG_KEY).update(url + eventR).digest('base64');
+  const rangR = await request.post('/api/pos/square/webhook', { data: eventR, headers: { 'content-type': 'application/json', 'x-square-hmacsha256-signature': sigR } });
+  expect(rangR.status(), await rangR.text()).toBe(200);
+  await page.reload();
+  await page.getByRole('button', { name: 'Caisse' }).click();
+  // handed over or (no reward on this client) refused — either way it is counted, never silent
+  await expect(page.getByTestId('reward-square')).toContainText(/1 (utilisée|refus)/);
+  await page.getByTestId('reward-square').getByRole('button', { name: /Désactiver/ }).click();
+  await expect(page.getByRole('status')).toContainText('désactivée');
+  expect(catalog['RULE-E2E'], 'off: the pricing rule left Square').toBeFalsy();
+
+  // 7. a forged connect link is refused, with a plain sentence
   await page.goto('/api/pos/square/callback?code=x&state=forged');
   await expect(page).toHaveURL(/\/dashboard\/parametres\/api/);
   await expect(page.getByRole('status')).toContainText('expiré');
 
-  // 7. Déconnecter
+  // 8. Déconnecter
   page.once('dialog', (d) => d.accept());
   await page.getByTestId('caisse-square').getByRole('button', { name: /Déconnecter/ }).click();
   await expect(page.getByRole('status')).toContainText('déconnectée');
