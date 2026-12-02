@@ -845,6 +845,7 @@ def _use_token(c: ApiCaller, customer_id: str, token: Optional[str]) -> Optional
 class RedeemIn(BaseModel):
     customer: str
     reward_name: Optional[str] = Field(None, max_length=120)
+    reward_value_eur: Optional[float] = Field(None, ge=0, le=100000)   # what it was worth (a till's discount)
     external_id: Optional[str] = Field(None, max_length=120)
     hold_id: Optional[str] = Field(None, max_length=60)
     verification_token: Optional[str] = Field(None, max_length=80)
@@ -865,6 +866,7 @@ def redeem(body: RedeemIn, c: ApiCaller = Depends(writer)):
         # server.redeem_reward decides, on any programme (a points card has no `reward_unlocked`)
         try:
             core.redeem_reward(core.RedeemRewardRequest(customer_id=cust["id"], reward_name=body.reward_name, notes="API",
+                                                        reward_value_eur=body.reward_value_eur,
                                                         hold_id=body.hold_id), token_data=_as_owner(c))
         except HTTPException as e:
             if e.detail == core.NEXT_VISIT_REFUSAL:

@@ -148,7 +148,7 @@ class SquareAdapter:
         m = p.get("amount_money") or {}
         return {"provider": self.name, "ticket_id": str(p["id"]), "kind": "sale", "amount": money(m),
                 "currency": str((m or {}).get("currency") or "EUR").upper(), "location_id": p.get("location_id"),
-                "customer_id": p.get("customer_id") or None, "refund_of": None,
+                "customer_id": p.get("customer_id") or None, "refund_of": None, "order_id": p.get("order_id") or None,
                 "at": parse_time(p.get("created_at")) or datetime.now(timezone.utc)}
 
     def _refund(self, r: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -251,3 +251,85 @@ class SquareAdapter:
             self._call("POST", "/v2/customers/bulk-delete", token=token, json={"customer_ids": chunk})
             n += len(chunk)
         return n
+
+    # ---------------------------------------------- récompense à la caisse
+    # One customer group + one automatic pricing rule: Square's till applies
+    # the discount by itself when the scanned client stands in the group.
+    till_rewards = True
+
+    def create_group(self, token: str, name: str) -> str:
+        g = self._call("POST", "/v2/customers/groups", token=token, json={"group": {"name": name[:255]}}).get("group") or {}
+        if not g.get("id"):
+            raise PosError("bad_answer", "Square n'a pas rendu le groupe.")
+        return str(g["id"])
+
+    def set_group_member(self, token: str, group_id: str, customer_id: str, member: bool) -> None:
+        try:
+            self._call("PUT" if member else "DELETE", f"/v2/customers/{customer_id}/groups/{group_id}", token=token)
+        except PosError as e:
+            if e.code == "not_found" and not member:        # already out (or the customer is gone)
+                return
+            raise
+
+    def ensure_reward_catalog(self, token: str, conf: Dict[str, Any], label: str, amount_eur: float) -> Dict[str, str]:
+        """The discount and its automatic pricing rule, created or updated in
+        one batch. Square refuses an update without the object's current
+        version, so what exists is read first; what is missing (a rule removed
+        when the owner turned it off) is created again."""
+        ids = {k: conf.get(k) for k in ("discount_id", "set_id", "rule_id")}
+        have: Dict[str, Any] = {}
+        existing = [v for v in ids.values() if v]
+        if existing:
+            got = self._call("POST", "/v2/catalog/batch-retrieve", token=token,
+                             json={"object_ids": existing}).get("objects") or []
+            have = {o["id"]: o for o in got if o.get("id")}
+
+        def head(key: str, temp: str, typ: str):
+            oid = ids.get(key)
+            if oid and oid in have:
+                return {"type": typ, "id": oid, "version": have[oid].get("version")}, oid
+            return {"type": typ, "id": temp}, temp
+
+        cents = int(round(float(amount_eur) * 100))
+        d, d_id = head("discount_id", "#fidclic-reward-discount", "DISCOUNT")
+        s, s_id = head("set_id", "#fidclic-reward-set", "PRODUCT_SET")
+        r, _ = head("rule_id", "#fidclic-reward-rule", "PRICING_RULE")
+        d["present_at_all_locations"] = s["present_at_all_locations"] = r["present_at_all_locations"] = True
+        d["discount_data"] = {"name": label[:255], "discount_type": "FIXED_AMOUNT",
+                              "amount_money": {"amount": cents, "currency": "EUR"}}
+        s["product_set_data"] = {"all_products": True}
+        r["pricing_rule_data"] = {"name": label[:255], "discount_id": d_id, "match_products_id": s_id,
+                                  "customer_group_ids_any": [conf["group_id"]]}
+        res = self._call("POST", "/v2/catalog/batch-upsert", token=token,
+                         json={"idempotency_key": secrets.token_hex(12), "batches": [{"objects": [d, s, r]}]})
+        trans = {m.get("client_object_id"): m.get("object_id") for m in res.get("id_mappings") or []}
+        return {"discount_id": trans.get("#fidclic-reward-discount") or ids.get("discount_id"),
+                "set_id": trans.get("#fidclic-reward-set") or ids.get("set_id"),
+                "rule_id": trans.get("#fidclic-reward-rule") or ids.get("rule_id")}
+
+    def drop_reward_rule(self, token: str, rule_id: str) -> None:
+        try:
+            self._call("POST", "/v2/catalog/batch-delete", token=token, json={"object_ids": [rule_id]})
+        except PosError as e:
+            if e.code != "not_found":
+                raise
+
+    def order_discount_eur(self, token: str, order_id: str, discount_id: str) -> float:
+        """What OUR discount took off this order, in €; 0 when it was not applied
+        (or the cashier removed it — « garder pour plus tard »)."""
+        try:
+            o = self._call("GET", f"/v2/orders/{order_id}", token=token).get("order") or {}
+        except PosError as e:
+            if e.code == "not_found":
+                return 0.0
+            raise
+        cents = 0
+        for dsc in o.get("discounts") or []:
+            if dsc.get("catalog_object_id") == discount_id:
+                cents += int(((dsc.get("applied_money") or {}).get("amount")) or 0)
+        if not cents:                                       # an item-level application
+            for li in o.get("line_items") or []:
+                for dsc in li.get("applied_discounts") or []:
+                    if dsc.get("discount_catalog_object_id") == discount_id:
+                        cents += int(((dsc.get("applied_money") or {}).get("amount")) or 0)
+        return round(cents / 100.0, 2)
