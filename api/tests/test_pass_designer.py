@@ -148,20 +148,27 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check("CUST_ID → the customer's card number", head_f["value"] == "FT-TEST0001" and head_f["label"] == "MEMBRE")
     prim = {f["key"]: f for f in pg["primaryFields"]}
     check("CUST_NAME → the customer's name", prim["CUST_NAME"]["value"] == "Marie Dupont")
-    check("the business's own text stays as designed", any(f.get("value") == "ROLLS ROYCE" for f in pg["primaryFields"]))
-    check("a {prenom} placeholder is filled", prim["HELLO"]["value"] == "Bonjour Marie !")
+    # tampons programme (2026-12-02): the jauge under the QR beside the name,
+    # the owner's other lines on the back, as written
+    check("tampons programme: the name, then the jauge under the QR",
+          [f["key"] for f in pg["primaryFields"]] == ["CUST_NAME", "jauge"])
+    back = {f["key"]: f for f in pg["backFields"]}
+    check("the business's own text stays as designed, on the back",
+          any(f.get("value") == "ROLLS ROYCE" and f.get("label") == "LOVES" for f in pg["backFields"]))
+    check("a {prenom} placeholder is filled", back["HELLO"]["value"] == "Bonjour Marie !")
     check("every field keyed, the empty footer row dropped",
           all(f.get("key") for g in pg.values() if isinstance(g, list) for f in g)
-          and [f["value"] for f in pg["footerFields"]][:1] == ["ROYALTY LIVES HERE"]
-          # the tampons go after it: the name's row stays at two fields (2026-10-12)
-          and [f["key"] for f in pg["footerFields"]][1:] in ([], ["jauge"]))
-    back = {f["key"]: f for f in pg["backFields"]}
+          and [f["value"] for f in pg["footerFields"]] == ["ROYALTY LIVES HERE"])
     # points OR tampons, by the programme (user, 2026-10-12)
     check("tampons programme: the template's POINTS row is left out", "POINTS" not in back)
     db.card_templates.update_one({"tenant_id": "t1"}, {"$set": {"programme": "points_visit"}})
     _bp = {f["key"]: f for f in WP.build_pass_json(WP._card_payload("FT-TEST0001"))["posterGeneric"]["backFields"]}
     check("points programme: POINTS → the balance, with a changeMessage (it notifies)",
           _bp["POINTS"]["value"] == 70 and "changeMessage" in _bp["POINTS"])
+    _pp = WP.build_pass_json(WP._card_payload("FT-TEST0001"))["posterGeneric"]["primaryFields"]
+    check("points programme: the design's three lines stay on the front, as designed",
+          [f["key"] for f in _pp][:1] == ["CUST_NAME"] and any(f.get("value") == "ROLLS ROYCE" for f in _pp)
+          and any(f.get("value") == "Bonjour Marie !" for f in _pp))
     db.card_templates.update_one({"tenant_id": "t1"}, {"$unset": {"programme": ""}})
     # no campaign here: the field is there (so the first campaign is a change)
     # but silent — only a campaign rings (2026-10-20)

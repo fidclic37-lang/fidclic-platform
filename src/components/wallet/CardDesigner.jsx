@@ -808,7 +808,14 @@ const CardDesigner = forwardRef(function CardDesigner({
                   .flatMap((k) => (pjb[k] || []).map((x) => x.key))) : null;
                 const keyOf = (x, i) => String(x.key || '').trim().replace(/[^A-Za-z0-9_]/g, '_') || `${g.slice(0, -6)}${i + 1}`;
                 const why = (x, i) => {
-                  if (!shown || shown.has(keyOf(x, i))) return null;
+                  // tampons programme (2026-12-02): under the QR, the name and the jauge;
+                  // the owner's other lines go to the back — say so, never silently
+                  const k = keyOf(x, i);
+                  if (pjb && g === 'primaryFields' && !(pjb.primaryFields || []).some((y) => y.key === k)
+                      && (pjb.backFields || []).some((y) => y.key === k || String(y.key || '').startsWith(`${k}_`))) {
+                    return 'Au dos de la carte (⋯ › Détails du pass) : sous le QR code, la place est pour vos tampons.';
+                  }
+                  if (!shown || shown.has(k)) return null;
                   const v = String(x.value || '');
                   if (!v.trim() && !String(x.label || '').trim()) return 'Champ vide : il n’apparaît pas.';
                   if (/\{points\}/i.test(v) && previewCard.programme === 'stamps') return 'Pas sur la carte : programme Tampons, les points ne s’affichent pas (Paramètres › Type de programme).';

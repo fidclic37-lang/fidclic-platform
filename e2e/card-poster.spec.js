@@ -124,9 +124,12 @@ test.describe.serial('the owner designs the iOS 27 card', () => {
       data: { name: 'Royal', pass_json: JSON.stringify(st.pass), images: st.image_data || {}, source: 'editor' } })).status()).toBe(200);
 
     await page.goto('/dashboard/card');
-    const phone = page.locator('[translate="no"]').filter({ hasText: 'ROLLS ROYCE' }).first();
+    const phone = page.locator('[translate="no"]').filter({ hasText: 'TAMPONS' }).first();
     // the jauge, under the QR (in whichever shape the card has: the test before saved ◆)
     await expect(phone).toContainText(/TAMPONS · 3\/10/);
+    // 2026-12-02: beside the name — the « LOVES » line went to the back (iOS 27 hid it in the footer)
+    await expect(phone).toContainText('Marie');
+    await expect(phone).not.toContainText('ROLLS ROYCE');
     await expect(phone).toContainText(/([●◆★♥■]\uFE0E? ){3}([○◇☆♡□] ){6}[○◇☆♡□]/);
     await expect(band(page).getByRole('button', { name: 'Couleur', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
@@ -227,10 +230,14 @@ test.describe.serial('the owner designs the iOS 27 card', () => {
     await expect(page.getByText(/Pas sur la carte : programme Tampons/)).toBeVisible();
     // the jauge FidClic adds is listed, read-only, with where to set it
     await expect(page.getByText(/Ajouté par FidClic/)).toBeVisible();
+    // 2026-12-02: under the QR it is the name + the tampons; « LOVES ROLLS ROYCE »
+    // goes to the back, and the editor says so on that very line
+    await expect(page.getByText(/Au dos de la carte .*la place est pour vos tampons/)).toHaveCount(1);
+    const phone = page.locator('[translate="no"]').filter({ hasText: 'TAMPONS' }).first();
+    await expect(phone).toContainText('Marie');
+    await expect(phone).not.toContainText('ROLLS ROYCE');
 
     // typing in the CUST_NAME field changes the card
-    const phone = page.locator('[translate="no"]').filter({ hasText: 'ROLLS ROYCE' }).first();
-    await expect(phone).toContainText('Marie');
     await page.locator('input[value="{nom}"]').fill('SPIRIT OF ECSTACY');
     await expect(phone).toContainText('SPIRIT OF ECSTACY');
     await request.delete('/api/owner/card/pass-designer', { headers: H });
