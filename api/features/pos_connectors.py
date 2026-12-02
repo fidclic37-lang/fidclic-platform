@@ -78,6 +78,9 @@ CLEANUP_PER_TICK = 1000         # Square customers removed per tick (deleted car
 RECONCILE_MAX_APPLY = 400       # missed tickets the night check applies per tick; the rest on the next ticks
 RECONCILE_LEASE = timedelta(minutes=10)
 WAITING_REFUND_DAYS = 7         # a refund whose sale never came is looked at again for 7 days
+REWARD_SYNC_PER_TICK = 300      # group memberships put right per connection per tick
+REWARD_SYNC_EVERY = timedelta(minutes=10)
+MAX_REWARD_EUR = 1000.0         # what one till reward may be worth
 TICK_BUDGET_S = 200             # the function may run 360 s and the tick does other work too
 COOKIE = "fc_pos_nonce"
 MAX_AMOUNT = 100000.0           # the API's own ceiling for one visit
@@ -325,15 +328,121 @@ def _apply_sale(conn: Dict[str, Any], adapter, t: Dict[str, Any]) -> str:
         if vid:
             _db.visits.update_one({"id": vid}, {"$set": {"source": "pos", "pos_provider": t["provider"], "pos_ticket_id": t["ticket_id"]}})
         _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"last_ticket_at": _now()}})
+        reward_extra = _reward_at_till(conn, adapter, t, cust)
         status = "matched"
         back = _refunded(conn["tenant_id"], t["provider"], t["ticket_id"])  # a refund that came while the visit was being made
         if back > 0:
             status = _cancel(conn, t["provider"], t["ticket_id"], "late") if back >= amount - 0.005 else "partial_refund"
             _close_waiting(conn["tenant_id"], t["provider"], t["ticket_id"])
-        return _finish(t, status, customer_id=cust["id"], visit_id=vid, refunded_amount=back or None)
+        return _finish(t, status, customer_id=cust["id"], visit_id=vid, refunded_amount=back or None, **reward_extra)
     except BaseException:
         _release(t)
         raise
+
+
+def _reward_programme(tid: str):
+    """The shop's programme, the way server.redeem_reward reads it."""
+    from features import loyalty_card as LC
+    tpl = _db.card_templates.find_one({"tenant_id": tid}) or {}
+    threshold = max(int(tpl.get("reward_threshold_stamps", 10) or 10) * int(tpl.get("visits_per_stamp", 1) or 1), 1)
+    points_prog = LC._is_points(LC._programme(tpl))
+    price = max(int(tpl.get("reward_points") or 0), 0)
+    return threshold, price, points_prog
+
+
+def _reward_wanted(tid: str, ids: Optional[List[str]] = None) -> set:
+    """Who holds a reward a till may hand over: a banked one (even « à la
+    prochaine visite » — the discount lands on that next sale), a card still
+    full from before banking, or enough points on a points card."""
+    threshold, price, points_prog = _reward_programme(tid)
+    q: Dict[str, Any] = {"tenant_id": tid, "status": "pending"}
+    cq: Dict[str, Any] = {"tenant_id": tid, **_live()}
+    if ids is not None:
+        q["customer_id"] = {"$in": list(ids)}
+        cq["id"] = {"$in": list(ids)}
+    wanted = {r["customer_id"] for r in _db.rewards_earned.find(q, {"_id": 0, "customer_id": 1})}
+    if points_prog and price > 0:
+        wanted |= {c["id"] for c in _db.customers.find({**cq, "points": {"$gte": price}}, {"_id": 0, "id": 1})}
+    else:
+        for c in _db.customers.find({**cq, "visits": {"$gte": threshold}},
+                                    {"_id": 0, "id": 1, "visits": 1, "visits_at_last_redemption": 1}):
+            if int(c.get("visits") or 0) - int(c.get("visits_at_last_redemption") or 0) >= threshold:
+                wanted.add(c["id"])
+    return wanted
+
+
+def sync_reward_members(conn: Dict[str, Any], limit: int = REWARD_SYNC_PER_TICK, budget_s: float = 30.0) -> int:
+    """Puts the Square reward group in line with who may redeem right now; the
+    membership is remembered on the link so nothing is read back from Square."""
+    conf = (conn or {}).get("reward") or {}
+    gid = conf.get("group_id")
+    if not gid:
+        return 0
+    adapter = POS.get(conn["provider"])
+    t0 = _now()
+    wanted = _reward_wanted(conn["tenant_id"]) if conf.get("on") else set()
+    done = 0
+    for l in _db.pos_customer_links.find({"conn_id": conn["id"], "provider_customer_id": {"$ne": None}},
+                                         {"_id": 0, "customer_id": 1, "provider_customer_id": 1, "reward_in_group": 1}):
+        if done >= limit or (_now() - t0).total_seconds() > budget_s:
+            break
+        want = l["customer_id"] in wanted
+        if bool(l.get("reward_in_group")) == want:
+            continue
+        adapter.set_group_member(_token(conn), gid, l["provider_customer_id"], want)
+        _db.pos_customer_links.update_one({"conn_id": conn["id"], "customer_id": l["customer_id"]},
+                                          {"$set": {"reward_in_group": want}})
+        done += 1
+    _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"reward_synced_at": _now()}})
+    return done
+
+
+def _member_fix(conn: Dict[str, Any], adapter, customer_id: str) -> None:
+    """One client's membership put right after their sale; a Square hiccup is
+    left to the sweep."""
+    conf = (conn or {}).get("reward") or {}
+    gid = conf.get("group_id")
+    if not gid:
+        return
+    l = _db.pos_customer_links.find_one({"conn_id": conn["id"], "customer_id": customer_id}, {"_id": 0})
+    if not l or not l.get("provider_customer_id"):
+        return
+    want = bool(conf.get("on")) and customer_id in _reward_wanted(conn["tenant_id"], ids=[customer_id])
+    if bool(l.get("reward_in_group")) == want:
+        return
+    try:
+        adapter.set_group_member(_token(conn), gid, l["provider_customer_id"], want)
+        _db.pos_customer_links.update_one({"conn_id": conn["id"], "customer_id": customer_id},
+                                          {"$set": {"reward_in_group": want}})
+    except PosError:
+        pass
+
+
+def _reward_at_till(conn: Dict[str, Any], adapter, t: Dict[str, Any], cust: Dict[str, Any]) -> Dict[str, Any]:
+    """After the visit: did the till apply OUR discount on this order? Then
+    the reward is handed over exactly once (idempotent on the ticket). The
+    client's group membership is put right either way, so the NEXT sale is
+    correct. A Square failure raises: the ticket is retried whole, and the
+    visit, being idempotent, is never doubled."""
+    from features import merchant_api as M
+    conf = (conn or {}).get("reward") or {}
+    out: Dict[str, Any] = {}
+    if conf.get("on") and conf.get("discount_id") and t.get("order_id"):
+        eur = adapter.order_discount_eur(_token(conn), t["order_id"], conf["discount_id"])
+        if eur and eur > 0:
+            try:
+                M.redeem(M.RedeemIn(customer=cust["id"], reward_name=(conf.get("label") or "Récompense fidélité"),
+                                    reward_value_eur=min(float(eur), MAX_REWARD_EUR),
+                                    external_id=f"{t['provider']}:{t['ticket_id']}:reward"), c=_caller(conn))
+                out = {"reward_state": "redeemed", "reward_eur": round(float(eur), 2)}
+            except HTTPException as e:
+                if not (400 <= e.status_code < 500):
+                    raise
+                d = e.detail if isinstance(e.detail, dict) else {}
+                out = {"reward_state": "refused", "reward_eur": round(float(eur), 2),
+                       "reward_reason": str(d.get("code") or e.detail)[:80]}
+    _member_fix(conn, adapter, cust["id"])
+    return out
 
 
 def _apply_refund(conn: Dict[str, Any], adapter, t: Dict[str, Any]) -> str:
@@ -707,6 +816,13 @@ def run_due(now: Optional[datetime] = None) -> Dict[str, Any]:
                 k = sync_customers(conn["id"], limit=min(SYNC_PER_TICK, SYNC_TOTAL_PER_TICK - synced))
                 synced += k
                 out["synced"] += k
+            conf_r = conn.get("reward") or {}
+            if conf_r.get("group_id"):
+                rs = _aware(conn.get("reward_synced_at"))
+                dirty = bool(conf_r.get("on")) or _db.pos_customer_links.count_documents(
+                    {"conn_id": conn["id"], "reward_in_group": True}) > 0
+                if dirty and (not rs or now - rs > REWARD_SYNC_EVERY):
+                    sync_reward_members(conn)
             if paris.hour >= RECONCILE_HOUR:
                 out["reconciled"] += _night(conn, now, today)
         except Exception as e:
@@ -744,6 +860,12 @@ def _conn_out(c: Dict[str, Any]) -> Dict[str, Any]:
             "customers_linked": _db.pos_customer_links.count_documents({"conn_id": c["id"]}),
             "today": {"tickets": _db.pos_tickets.count_documents(tick),
                       "matched": _db.pos_tickets.count_documents({**tick, "status": "matched"})},
+            "reward": {"on": bool((c.get("reward") or {}).get("on")),
+                       "value_eur": (c.get("reward") or {}).get("value_eur"),
+                       "label": (c.get("reward") or {}).get("label"),
+                       "members": _db.pos_customer_links.count_documents({"conn_id": c["id"], "reward_in_group": True}),
+                       "redeemed_today": _db.pos_tickets.count_documents({**tick, "reward_state": "redeemed"}),
+                       "refused_today": _db.pos_tickets.count_documents({**tick, "reward_state": "refused"})},
             "failed_events": _db.pos_events.count_documents({"conn_id": c["id"], "state": "failed"})}
 
 
@@ -865,6 +987,51 @@ def set_locations(conn_id: str, body: Dict[str, Any] = Body(...), token_data: To
         clean[k] = v
     _db.pos_connections.update_one({"id": conn_id}, {"$set": {"location_map": clean, "updated_at": _now()}})
     return {"ok": True, "location_map": clean}
+
+
+@router.put("/api/owner/pos/connections/{conn_id}/reward")
+def set_reward(conn_id: str, body: Dict[str, Any] = Body(...), token_data: TokenData = Depends(require_role(OWNER))):
+    """« Récompense à la caisse » : on/off and what it is worth. On = Square
+    gets a customer group, a fixed discount and the automatic pricing rule
+    that ties them; off = the rule is removed, the clients leave the group."""
+    _need_plan(token_data)
+    conn = _mine(conn_id, token_data.tenant_id)
+    if conn.get("status") != "connected":
+        raise _err(409, "not_connected", "La caisse n'est pas connectée.")
+    adapter = POS.get(conn["provider"])
+    if not getattr(adapter, "till_rewards", False):
+        raise _err(409, "no_till_rewards", "Cette caisse ne sait pas appliquer la récompense automatiquement.")
+    if not isinstance(body, dict) or not isinstance(body.get("on"), bool):
+        raise _err(400, "bad_body", "Précisez on: true/false.")
+    conf = dict(conn.get("reward") or {})
+    try:
+        if body["on"]:
+            raw = body.get("value_eur", conf.get("value_eur"))
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                raise _err(400, "reward_value", "Indiquez ce que vaut la récompense, en euros.")
+            if not (0 < value <= MAX_REWARD_EUR) or value != value:
+                raise _err(400, "reward_value", f"La valeur doit être entre 0,01 et {MAX_REWARD_EUR:.0f} €.")
+            label = str(body.get("label") or conf.get("label") or "Récompense fidélité").strip()[:60] or "Récompense fidélité"
+            token = _token(conn)
+            if not conf.get("group_id"):
+                conf["group_id"] = adapter.create_group(token, f"FidClic — Récompense disponible")
+            conf.update(adapter.ensure_reward_catalog(token, conf, label=label, amount_eur=value))
+            conf.update({"on": True, "value_eur": round(value, 2), "label": label, "updated_at": _now()})
+        else:
+            if conf.get("rule_id"):
+                adapter.drop_reward_rule(_token(conn), conf["rule_id"])
+                conf.pop("rule_id", None)
+            conf.update({"on": False, "updated_at": _now()})
+    except PosError as e:
+        return JSONResponse(status_code=502, content={"detail": {"code": e.code, "message": str(e)}})
+    _db.pos_connections.update_one({"id": conn_id}, {"$set": {"reward": conf}, "$unset": {"reward_synced_at": ""}})
+    try:
+        sync_reward_members({**conn, "reward": conf})       # the owner sees it live, the tick finishes a long list
+    except PosError:
+        pass
+    return {"ok": True, "reward": _conn_out(_mine(conn_id, token_data.tenant_id))["reward"]}
 
 
 @router.post("/api/owner/pos/connections/{conn_id}/sync")

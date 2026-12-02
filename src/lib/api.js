@@ -741,6 +741,7 @@ export const ownerAPI = {
   posConnectors: () => api.get('/owner/pos'),
   posConnect: (provider) => api.post(`/owner/pos/${provider}/connect`),
   posSetLocations: (id, map) => api.put(`/owner/pos/connections/${id}/locations`, { map }),
+  posSetReward: (id, body) => api.put(`/owner/pos/connections/${id}/reward`, body),
   posSync: (id) => api.post(`/owner/pos/connections/${id}/sync`),
   posDisconnect: (id) => api.delete(`/owner/pos/connections/${id}`),
   limitAlerts: () => api.get('/owner/limit-alerts'),
