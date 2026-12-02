@@ -492,6 +492,8 @@ class VisitIn(BaseModel):
     items: Optional[List[Dict[str, Any]]] = None      # [{item_id, qty}] from the business's catalogue
     branch_id: Optional[str] = None
     external_id: Optional[str] = Field(None, max_length=120)   # the ticket number: sent twice, counted once
+    # the amount is the caisse's own (a POS sale): items only name what was bought, never reprice it
+    amount_manual: bool = False
 
 
 def _reward_unlocked_by(res: Dict[str, Any]) -> bool:
@@ -512,7 +514,8 @@ def create_visit(body: VisitIn, c: ApiCaller = Depends(writer)):
         token = _EMIT_SUSPENDED.set(True)
         try:
             res = core.scan_visit(core.ScanRequest(barcode_id=cust["barcode_id"], amount_paid=body.amount, items=body.items,
-                                                   branch_id=body.branch_id), token_data=_as_owner(c))
+                                                   branch_id=body.branch_id, amount_manual=body.amount_manual),
+                                  token_data=_as_owner(c))
         finally:
             _EMIT_SUSPENDED.reset(token)
         vid = res.get("visit_id")

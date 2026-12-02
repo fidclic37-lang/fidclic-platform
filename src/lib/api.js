@@ -744,6 +744,7 @@ export const ownerAPI = {
   posSetReward: (id, body) => api.put(`/owner/pos/connections/${id}/reward`, body),
   posSync: (id) => api.post(`/owner/pos/connections/${id}/sync`),
   posDisconnect: (id) => api.delete(`/owner/pos/connections/${id}`),
+  posConnectKey: (provider, apiKey) => api.post(`/owner/pos/${provider}/connect-key`, { api_key: apiKey }),
   limitAlerts: () => api.get('/owner/limit-alerts'),
   getHomeGoal: () => api.get('/owner/home/goal'),
   setHomeGoal: (body) => api.put('/owner/home/goal', body),
