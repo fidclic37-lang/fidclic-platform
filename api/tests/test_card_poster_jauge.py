@@ -415,19 +415,81 @@ with mongomock.patch(servers=(("localhost", 27017),)):
         r = http("PUT", "/api/owner/card/pass-designer", headers=H,
                  json={"name": "Royal", "pass_json": json.dumps(raw), "images": {}, "source": "editor"})
         assert r.status_code == 200, r.text
+    # 2026-12-02 (user's iPhone, iOS 27, BLOO JOB): the jauge put in the footer's
+    # second slot was NOT drawn — the « Loves ROLLS ROYCE » line hid the tampons.
+    # Decided: the jauge always sits under the QR, beside the name; the owner's
+    # extra line moves to the back (Détails), never lost.
     put_design([{"key": "name", "value": "{prenom}"}, {"key": "loves", "label": "LOVES", "value": "ROLLS ROYCE"}])
     pgd = pj()["posterGeneric"]
-    prim, foot = pgd["primaryFields"], pgd["footerFields"]
-    j = field(foot, "jauge")
-    check(f"a design without a jauge gets one, in the footer row ({[f['key'] for f in foot]})",
-          j is not None and j["value"] == SP("●●●○○○○○○○") and j["label"] == "TAMPONS · 3/10" and "%@" in j["changeMessage"])
-    # 2026-10-12: a third primary field squeezed the name into « AK-SHANSH »
-    check("…the name's row keeps its two fields (the name is never broken)",
-          [f["key"] for f in prim] == ["name", "loves"] and prim[1]["value"] == "ROLLS ROYCE")
-    check("…the design's footer text stays first", foot[0]["value"] == "ROYALTY LIVES HERE")
+    prim, foot, back = pgd["primaryFields"], pgd["footerFields"], pgd["backFields"]
+    j = field(prim, "jauge")
+    check(f"a design without a jauge gets one under the QR, beside the name ({[f['key'] for f in prim]})",
+          [f["key"] for f in prim] == ["name", "jauge"] and j["value"] == SP("●●●○○○○○○○")
+          and j["label"] == "TAMPONS · 3/10" and "%@" in j["changeMessage"])
+    check("…never in the footer (iOS 27 does not draw its second slot)", field(foot, "jauge") is None)
+    lb = field(back, "loves")
+    check(f"…the owner's extra line moves to the back, as written ({lb})",
+          lb is not None and lb["label"] == "LOVES" and lb["value"] == "ROLLS ROYCE")
+    check("…the design's footer text stays", [f["value"] for f in foot] == ["ROYALTY LIVES HERE"])
+    check("…the moved line comes first on the back (before FidClic's own lines)", back[0]["key"] == "loves")
+    check("…the iOS 26 card has the very same back (the line is there too)",
+          pj()["storeCard"]["backFields"] == pj()["posterGeneric"]["backFields"])
+    pv = http("POST", "/api/owner/wallet/preview", headers=H, json={"card": {}}).json()
+    check(f"…the owner's preview shows what the iPhone shows ({[f['key'] for f in (pv.get('poster') or {}).get('primaryFields', [])]})",
+          [f["key"] for f in pv["poster"]["primaryFields"]] == ["name", "jauge"])
     setcard(stamp_shape="coeur")
-    check("…in the owner's shape", field(pj()["posterGeneric"]["footerFields"], "jauge")["value"].startswith("♥"))
+    check("…in the owner's shape", field(pj()["posterGeneric"]["primaryFields"], "jauge")["value"].startswith("♥"))
     unset("stamp_shape")
+    put_design([])
+    check("a design with no primary field: the jauge alone under the QR",
+          [f["key"] for f in pj()["posterGeneric"]["primaryFields"]] == ["jauge"])
+    put_design([{"key": "name", "value": "{prenom}"}, {"key": "loves", "label": "LOVES", "value": "ROLLS ROYCE"},
+                {"key": "j", "label": "MES TAMPONS", "value": "{jauge}"}])
+    pgd = pj()["posterGeneric"]
+    check(f"the design's own {{jauge}} third: brought next to the name ({[f['key'] for f in pgd['primaryFields']]})",
+          [f["key"] for f in pgd["primaryFields"]] == ["name", "j"] and field(pgd["backFields"], "loves") is not None)
+    raw_foot_jauge = {"posterGeneric": {"primaryFields": [{"key": "name", "value": "{prenom}"},
+                                                          {"key": "loves", "label": "LOVES", "value": "ROLLS ROYCE"}],
+                                        "footerFields": [{"key": "f", "value": "ROYALTY LIVES HERE"},
+                                                         {"key": "fj", "label": "TAMPONS", "value": "{jauge}"}],
+                                        "backFields": [{"key": "loves", "label": "AU DOS", "value": "déjà là"}]},
+                      "barcodes": [{"format": "PKBarcodeFormatQR"}]}
+    r = http("PUT", "/api/owner/card/pass-designer", headers=H,
+             json={"name": "Royal", "pass_json": json.dumps(raw_foot_jauge), "images": {}, "source": "editor"})
+    assert r.status_code == 200, r.text
+    pgd = pj()["posterGeneric"]
+    check(f"the design's {{jauge}} in the footer moves under the QR ({[f['key'] for f in pgd['primaryFields']]})",
+          [f["key"] for f in pgd["primaryFields"]] == ["name", "fj"] and field(pgd["footerFields"], "fj") is None)
+    check("…the moved line and the design's own back line both stay",
+          sum(f.get("value") == "ROLLS ROYCE" for f in pgd["backFields"]) == 1
+          and any(f.get("value") == "déjà là" for f in pgd["backFields"]))
+    # an owner key named like one of FidClic's back lines (« program »): one line, keys stay unique
+    put_design([{"key": "name", "value": "{prenom}"}, {"key": "program", "label": "LOVES", "value": "ROLLS ROYCE"}])
+    back = pj()["posterGeneric"]["backFields"]
+    keys = [f["key"] for f in back]
+    check(f"…a moved line never repeats a key on the back ({keys})",
+          sum(f.get("value") == "ROLLS ROYCE" for f in back) == 1 and len(keys) == len(set(keys)))
+    # a key repeated by hand (the helper itself): the moved line gets its own
+    pg_t = {"primaryFields": [{"key": "a", "value": "x"}, {"key": "b", "value": "y"}],
+            "backFields": [{"key": "b", "value": "z"}]}
+    WP.keep_jauge_under_qr(pg_t, "● ○", "1 / 2", "TAMPONS · 1/2", "Tampons : %@")
+    check(f"…the helper renames a taken key ({[f['key'] for f in pg_t['backFields']]})",
+          [f["key"] for f in pg_t["backFields"]] == ["b_2", "b"] and pg_t["backFields"][0]["value"] == "y")
+    put_design([{"key": "name", "value": "{prenom}"}, {"key": "loves", "label": "LOVES", "value": "ROLLS ROYCE"}])
+    setcard(reward_place="front", reward_description="Une coupe offerte")
+    prim = pj()["posterGeneric"]["primaryFields"]
+    check(f"reward « Sous le QR code » with a design: name, reward, jauge ({[f['key'] for f in prim]})",
+          [f["key"] for f in prim] == ["name", "reward", "jauge"])
+    unset("reward_place")
+    raw_head = {"posterGeneric": {"headerFields": [{"key": "hj", "label": "TAMPONS", "value": "{jauge}"}],
+                                  "primaryFields": [{"key": "name", "value": "{prenom}"},
+                                                    {"key": "loves", "label": "LOVES", "value": "ROLLS ROYCE"}]},
+                "barcodes": [{"format": "PKBarcodeFormatQR"}]}
+    r = http("PUT", "/api/owner/card/pass-designer", headers=H,
+             json={"name": "Royal", "pass_json": json.dumps(raw_head), "images": {}, "source": "editor"})
+    prim = pj()["posterGeneric"]["primaryFields"]
+    check("the design's {jauge} in the header (drawn top right): the design is left as it is",
+          [f["key"] for f in prim] == ["name", "loves"])
     put_design([{"key": "name", "value": "{prenom}"}])
     prim = pj()["posterGeneric"]["primaryFields"]
     check("a design with only the name: the jauge beside it, in the primary row",
@@ -436,6 +498,8 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     setcard(programme="points_visit")
     check("points programme: no jauge added to the design",
           not any(f.get("key") == "jauge" for g in ("primaryFields", "footerFields") for f in pj()["posterGeneric"].get(g) or []))
+    check("…and the owner's two lines stay on the front",
+          [f["key"] for f in pj()["posterGeneric"]["primaryFields"]] == ["name", "loves"])
     unset("programme")
     put_design([{"key": "name", "value": "{prenom}"}, {"key": "p", "label": "PROGRESSION", "value": "{tampons}"}])
     prim = pj()["posterGeneric"]["primaryFields"]
@@ -447,8 +511,9 @@ with mongomock.patch(servers=(("localhost", 27017),)):
           len(prim) == 2 and prim[1]["label"] == "MES TAMPONS" and prim[1]["value"] == SP("●●●○○○○○○○"))
     put_design([{"key": f"k{i}", "label": f"L{i}", "value": f"v{i}"} for i in range(4)])
     prim = pj()["posterGeneric"]["primaryFields"]
-    check("4 fields already: nothing pushed out, the jauge in the footer",
-          len(prim) == 4 and field(prim, "jauge") is None and field(pj()["posterGeneric"]["footerFields"], "jauge"))
+    back = pj()["posterGeneric"]["backFields"]
+    check(f"4 fields: the first one + the jauge, the 3 others on the back in order ({[f['key'] for f in prim]})",
+          [f["key"] for f in prim] == ["k0", "jauge"] and [f["key"] for f in back][:3] == ["k1", "k2", "k3"])
     put_design([{"key": "name", "value": "{prenom}"}], footer="rgb(186,13,140)")
     check("the design's own footer colour is what iOS 27 draws",
           pj().get("footerBackgroundColor") == "rgb(186,13,140)")

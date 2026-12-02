@@ -2023,18 +2023,59 @@ def build_pass_json(payload: Dict[str, Any]) -> Dict[str, Any]:
                 place(dict(reward_field), 1)
         jauge = jauge_text(stamps, threshold, stamp_shape(card)) if stamp_prog else None
         if isinstance(pg, dict) and jauge:
-            front = [f for g in ("headerFields", "primaryFields", "footerFields") for f in pg.get(g) or []]
-            if not any(f.get("value") == jauge for f in front):
-                prim = pg.setdefault("primaryFields", [])
-                label = f"{(card.get('stamps_label') or 'Tampons').upper()} · {stamps}/{threshold}"
-                hit = next((f for f in prim if str(f.get("value")) == f"{stamps} / {threshold}"), None)
-                if hit:
-                    hit.update({"label": label, "value": jauge})
-                    hit.setdefault("changeMessage", "Tampons : %@")
-                else:
-                    place({"key": "jauge", "label": label, "value": jauge,
-                           "changeMessage": card.get("stamps_change_message") or "Tampons : %@"})
+            label = f"{(card.get('stamps_label') or 'Tampons').upper()} · {stamps}/{threshold}"
+            keep_jauge_under_qr(pg, jauge, f"{stamps} / {threshold}", label,
+                                card.get("stamps_change_message") or "Tampons : %@",
+                                reward_key=reward_field.get("key") if reward_front else None)
     return pass_json
+
+
+def keep_jauge_under_qr(pg: Dict[str, Any], jauge: str, count: str, label: str, change: str,
+                        reward_key: Optional[str] = None) -> Dict[str, Any]:
+    """A tampons card with a design: the jauge always under the QR, beside the
+    first field (the name). User's iPhone, iOS 27, 2026-12-02: a jauge put in
+    the footer's second slot was not drawn, so an owner's « Loves ROLLS ROYCE »
+    line hid the tampons. Decided: the owner's other primary lines go to the
+    back (Détails), as written — never lost. A {jauge} in the header is drawn
+    (top right): the design is then left as it is. In place; returns `pg`."""
+    if any(f.get("value") == jauge for f in pg.get("headerFields") or []):
+        return pg
+    prim = list(pg.get("primaryFields") or [])
+    foot = list(pg.get("footerFields") or [])
+    # the design's own jauge (or its « 3 / 10 », which becomes the jauge), wherever it is
+    own = next((f for f in prim + foot if f.get("value") == jauge), None) \
+        or next((f for f in prim + foot if str(f.get("value")) == count), None)
+    if own is not None:
+        if own.get("value") != jauge:
+            own.update({"label": label, "value": jauge})
+        own.setdefault("changeMessage", change)
+        j = own
+    else:
+        j = {"key": "jauge", "label": label, "value": jauge, "changeMessage": change}
+    reward = next((f for f in prim + foot if reward_key and f.get("key") == reward_key), None)
+    ours = [f for f in (j, reward) if f is not None]
+    mine = [f for f in prim if all(f is not o for o in ours)]
+    pg["footerFields"] = [f for f in foot if all(f is not o for o in ours)]
+    pg["primaryFields"] = mine[:1] + ([reward] if reward is not None else []) + [j]
+    moved = mine[1:]
+    if moved:
+        # in place: the iOS 26 card shares this very list (pass_designer.apply), same back on both
+        back = pg.setdefault("backFields", [])
+        taken = {f.get("key") for f in back} | {f.get("key") for g in ("headerFields", "primaryFields", "footerFields")
+                                               for f in pg.get(g) or []}
+        out, nxt = [], {}
+        for f in moved:
+            f = {k: v for k, v in f.items() if k != "changeMessage"}
+            base = f.get("key") or "line"
+            k, n = base, nxt.get(base, 2)
+            while k in taken:
+                k, n = f"{base}_{n}", n + 1
+            nxt[base] = n
+            f["key"] = k
+            taken.add(k)
+            out.append(f)
+        back[:0] = out
+    return pg
 
 
 # ---------------------------------------------------------------------------
