@@ -101,6 +101,11 @@ def main():
     pj = WP.build_pass_json(WP._card_payload(bc))
     back = {f["key"]: f for f in pj.get("storeCard", pj.get("generic", {})).get("backFields", [])}
     check("the Wallet pass says a reward is waiting", "1 récompense à récupérer" in back["pending_rewards"]["value"])
+    # The lock-screen line Apple shows on a change must carry its context: a
+    # bare « Aucune pour le moment. » after a till redemption meant nothing
+    # (user, 2026-12-02).
+    check("…and its change rings with context, not a bare value",
+          back["pending_rewards"].get("changeMessage") == "Récompense : %@")
     scan()
     check("no second « Récompense débloquée » at 12 (lifetime visits no longer count)", len(kinds("reward_unlocked")) == 1)
 
