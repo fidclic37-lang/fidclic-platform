@@ -88,6 +88,7 @@ REFRESH_BEFORE = timedelta(days=7)
 MANUAL_COOLDOWN_S = 300
 MAX_BODY = 256 * 1024
 CLAIM_STALE_S = 60
+CATCHUP_EVERY = timedelta(minutes=15)   # a caisse without webhook retries (Zelty): its last hours read again
 
 
 def init(db):
@@ -158,15 +159,18 @@ def _fernet():
 
 
 def _seal(tokens: Dict[str, Any]) -> str:
-    return _fernet().encrypt(json.dumps({"a": tokens.get("access_token"), "r": tokens.get("refresh_token")}).encode()).decode()
+    d = {"a": tokens.get("access_token"), "r": tokens.get("refresh_token")}
+    if tokens.get("webhook_secret"):                 # Zelty: the connection's own webhook secret, sealed with its key
+        d["w"] = tokens["webhook_secret"]
+    return _fernet().encrypt(json.dumps(d).encode()).decode()
 
 
 def _open(conn: Dict[str, Any]) -> Dict[str, str]:
     try:
         d = json.loads(_fernet().decrypt((conn.get("tokens_sealed") or "").encode()))
-        return {"access_token": d.get("a") or "", "refresh_token": d.get("r") or ""}
+        return {"access_token": d.get("a") or "", "refresh_token": d.get("r") or "", "webhook_secret": d.get("w") or ""}
     except Exception:
-        return {"access_token": "", "refresh_token": ""}
+        return {"access_token": "", "refresh_token": "", "webhook_secret": ""}
 
 
 def _token(conn: Dict[str, Any]) -> str:
@@ -240,7 +244,8 @@ def _claim(t: Dict[str, Any], conn: Dict[str, Any], extra: Dict[str, Any]) -> Op
     _db.pos_tickets.update_one(key, {"$setOnInsert": {
         **key, "conn_id": conn["id"], "kind": t["kind"], "amount": float(t.get("amount") or 0),
         "currency": t.get("currency"), "location_id": t.get("location_id"), "provider_customer_id": t.get("customer_id"),
-        "refund_of": t.get("refund_of"), "at": _aware(t.get("at")) or now, "created_at": now, "status": "new", **extra}}, upsert=True)
+        "refund_of": t.get("refund_of"), "at": _aware(t.get("at")) or now, "created_at": now, "status": "new",
+        **({"lines": t["lines"][:60]} if t.get("lines") else {}), **extra}}, upsert=True)
     return _db.pos_tickets.find_one_and_update(
         {**key,
          "$or": [{"status": "new"}, {"status": "processing", "claimed_at": {"$lt": now - timedelta(seconds=CLAIM_STALE_S)}}]},
@@ -257,25 +262,33 @@ def _finish(t: Dict[str, Any], status: str, **fields) -> str:
     return status
 
 
-def _find_card(conn: Dict[str, Any], adapter, provider_customer_id: Optional[str]) -> Optional[Dict[str, Any]]:
-    if not provider_customer_id:
+def _find_card(conn: Dict[str, Any], adapter, provider_customer_id: Optional[str],
+               ref: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The FidClic card of a caisse customer: the link FidClic made, else the card code the
+    caisse keeps on it — given with the ticket (Zelty's remote_id) or asked for (Square)."""
+    if not provider_customer_id and not ref:
         return None
-    link = _db.pos_customer_links.find_one({"conn_id": conn["id"], "provider_customer_id": provider_customer_id}, {"_id": 0})
+    link = _db.pos_customer_links.find_one({"conn_id": conn["id"], "provider_customer_id": provider_customer_id}, {"_id": 0}) \
+        if provider_customer_id else None
     if link:
         c = _db.customers.find_one({"id": link["customer_id"], "tenant_id": conn["tenant_id"], **_live()}, {"_id": 0})
         if c:
             return c
     import server as core
-    ref = adapter.customer_reference(_token(conn), provider_customer_id)        # PosError → the event waits
+    if ref is None:
+        ref = adapter.customer_reference(_token(conn), provider_customer_id)    # PosError → the event waits
     code = core.barcode_from(ref or "")
     if not code:
         return None
     c = _db.customers.find_one({"tenant_id": conn["tenant_id"], "barcode_id": code.upper(), **_live()}, {"_id": 0})
-    if c:
+    if c and provider_customer_id:
+        # a customer typed by hand in the caisse with a card's code: linked only when the card has no
+        # link yet, and as « found » — never over the one FidClic pushed (that one is FidClic's to
+        # remove; the shop's own customer is never deleted or anonymised: pentest 2026-12-02)
         try:
-            _db.pos_customer_links.update_one({"conn_id": conn["id"], "customer_id": c["id"]}, {"$set": {
+            _db.pos_customer_links.update_one({"conn_id": conn["id"], "customer_id": c["id"]}, {"$setOnInsert": {
                 "tenant_id": conn["tenant_id"], "provider": conn["provider"], "provider_customer_id": provider_customer_id,
-                "reference_id": (ref or "")[:300], "at": _now()}}, upsert=True)
+                "reference_id": (ref or "")[:300], "origin": "found", "at": _now()}}, upsert=True)
         except Exception as e:
             print(f"pos: link not kept (non-fatal): {e}")
     return c
@@ -304,6 +317,31 @@ def _close_waiting(tid: str, provider: str, sale_id: str) -> None:
                                 {"$set": {"status": "refund_done", "sale_ticket_id": sale_id, "done_at": _now()}})
 
 
+def _norm(name: Any) -> str:
+    return " ".join(str(name or "").split()).casefold()
+
+
+def _items(tid: str, lines: Any) -> List[Dict[str, Any]]:
+    """The caisse's products → the business's catalogue, by name (« Burger Lumière » = « burger
+    lumière »). The caisse's amount stays the visit's: the catalogue only names what was bought."""
+    if not isinstance(lines, list) or not lines:
+        return []
+    doc = _db.tenant_catalog.find_one({"tenant_id": tid}, {"_id": 0, "items": 1}) or {}
+    by = {}
+    for it in doc.get("items") or []:
+        if isinstance(it, dict) and it.get("id") and _norm(it.get("name")):
+            by.setdefault(_norm(it.get("name")), it["id"])
+    out: Dict[str, int] = {}
+    for ln in lines[:60]:
+        iid = by.get(_norm((ln or {}).get("name"))) if isinstance(ln, dict) else None
+        if iid:
+            try:
+                out[iid] = out.get(iid, 0) + max(1, min(int(ln.get("qty") or 1), 999))
+            except (TypeError, ValueError):
+                out[iid] = out.get(iid, 0) + 1
+    return [{"item_id": k, "qty": q} for k, q in out.items()]
+
+
 def _apply_sale(conn: Dict[str, Any], adapter, t: Dict[str, Any]) -> str:
     from features import merchant_api as M
     branch = (conn.get("location_map") or {}).get(t.get("location_id") or "") or conn.get("default_branch") or None
@@ -320,12 +358,14 @@ def _apply_sale(conn: Dict[str, Any], adapter, t: Dict[str, Any]) -> str:
             return _finish(t, "refunded", refunded_amount=back, customer_id=None)
         if not _tenant_ok(conn["tenant_id"]):
             return _finish(t, "not_applied", reason="plan")
-        cust = _find_card(conn, adapter, t.get("customer_id"))
+        cust = _find_card(conn, adapter, t.get("customer_id"), t.get("customer_ref"))
         if not cust:
             return _finish(t, "unmatched", customer_id=None, refunded_amount=back or None)
         ext = f"{t['provider']}:{t['ticket_id']}"
         try:
-            res = M.create_visit(M.VisitIn(customer=cust["id"], amount=round(amount, 2), branch_id=branch, external_id=ext),
+            items = _items(conn["tenant_id"], t.get("lines"))
+            res = M.create_visit(M.VisitIn(customer=cust["id"], amount=round(amount, 2), branch_id=branch, external_id=ext,
+                                           items=items or None, amount_manual=bool(items)),
                                  c=_caller(conn))
         except HTTPException as e:
             if 400 <= e.status_code < 500:
@@ -440,14 +480,28 @@ async def webhook(provider: str, request: Request):
     raw = await request.body()
     if len(raw) > MAX_BODY:
         raise HTTPException(status_code=413, detail="Trop gros.")
-    sig = request.headers.get("x-square-hmacsha256-signature") or ""
+    sig = request.headers.get(getattr(adapter, "sig_header", "x-square-hmacsha256-signature")) or ""
     url = os.environ.get(f"{provider.upper()}_WEBHOOK_URL") or str(request.url)
-    if not adapter.verify_webhook(sig, raw, url):
-        raise HTTPException(status_code=401, detail="Signature invalide.")
-    try:
-        payload = json.loads(raw or b"{}")
-    except ValueError:
-        return {"ok": True, "ignored": "not_json"}
+    if getattr(adapter, "signs_per_connection", False):
+        # Zelty: each connection's own secret — the restaurant named inside says which one; nothing
+        # is written before the signature holds (an unknown restaurant has no secret: refused)
+        try:
+            payload = json.loads(raw or b"{}")
+        except ValueError:
+            payload = None
+        mine = _conn_for(adapter.name, adapter.merchant_of(payload))
+        secret = (_open(mine).get("webhook_secret") if mine and mine.get("tokens_sealed") else None)
+        if not adapter.verify_webhook(sig, raw, url, secret=secret):
+            raise HTTPException(status_code=401, detail="Signature invalide.")
+        if payload is None:
+            return {"ok": True, "ignored": "not_json"}
+    else:
+        if not adapter.verify_webhook(sig, raw, url):
+            raise HTTPException(status_code=401, detail="Signature invalide.")
+        try:
+            payload = json.loads(raw or b"{}")
+        except ValueError:
+            return {"ok": True, "ignored": "not_json"}
     ev = adapter.parse_event(payload)
     if not ev.get("event_id"):
         return {"ok": True, "ignored": "no_event_id"}
@@ -513,10 +567,11 @@ def sync_customers(conn_id: str, limit: int = SYNC_PER_TICK, budget_s: float = 6
         return 0
     done = 0
     refs = {r["fidclic_id"]: r["reference_id"] for r in rows}
-    for n in range(0, len(rows), 100):
+    batch = max(1, int(getattr(adapter, "push_batch", 100)))   # Zelty: one call a card, ~1 s each → small batches keep the budget
+    for n in range(0, len(rows), batch):
         if (_now() - t0).total_seconds() > budget_s:
             break
-        made = adapter.push_customers(_token(conn), rows[n:n + 100])
+        made = adapter.push_customers(_token(conn), rows[n:n + batch])
         for fid, pcid in made.items():
             _db.pos_customer_links.update_one({"conn_id": conn_id, "customer_id": fid}, {"$set": {
                 "tenant_id": conn["tenant_id"], "provider": conn["provider"], "provider_customer_id": pcid,
@@ -651,6 +706,20 @@ def _night(conn: Dict[str, Any], now: datetime, today: str) -> int:
         _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"reconcile_lease": None}})
 
 
+def _catchup(conn: Dict[str, Any], now: datetime) -> int:
+    """Zelty never sends a failed webhook again: every CATCHUP_EVERY the last hours are read
+    again, and what never came is applied (once: the tickets are claimed)."""
+    hours = getattr(POS.get(conn["provider"]), "catchup_hours", 0)
+    if not hours:
+        return 0
+    took = _db.pos_connections.update_one(
+        {"id": conn["id"], "$or": [{"catchup_at": {"$exists": False}}, {"catchup_at": None}, {"catchup_at": {"$lte": now - CATCHUP_EVERY}}]},
+        {"$set": {"catchup_at": now}})
+    if not getattr(took, "modified_count", 0):
+        return 0
+    return reconcile(conn, now, begin=now - timedelta(hours=hours))["applied"]
+
+
 def _drain_events(now: datetime, t0: datetime) -> int:
     """Waiting events, oldest first, a fair share per connection (load 2026-11-28)."""
     n = 0
@@ -723,6 +792,7 @@ def run_due(now: Optional[datetime] = None) -> Dict[str, Any]:
                 k = sync_customers(conn["id"], limit=min(SYNC_PER_TICK, SYNC_TOTAL_PER_TICK - synced))
                 synced += k
                 out["synced"] += k
+            out["reconciled"] += _catchup(conn, now)
             if paris.hour >= RECONCILE_HOUR:
                 out["reconciled"] += _night(conn, now, today)
         except Exception as e:
@@ -783,6 +853,8 @@ def page(token_data: TokenData = Depends(require_role(READERS))):
         a = cls()
         providers.append({"name": n, "label": cls.label, "configured": a.configured() and key_ok(),
                           "key_connect": bool(getattr(cls, "key_connect", False)) and key_ok(),
+                          "oauth": bool(getattr(cls, "oauth", True)),
+                          "key_hint": getattr(cls, "key_hint", "Développeurs › Clés API"),
                           "terminal": bool(getattr(cls, "terminal", False)),
                           "pay_ready": bool(getattr(a, "pay_ready", lambda: False)())})
     conns = [_conn_out(c) for c in _db.pos_connections.find({"tenant_id": tid, "status": {"$in": ["connected", "error"]}}, {"_id": 0})]
@@ -801,6 +873,8 @@ def _h(v: str) -> str:
 def connect(provider: str, request: Request, token_data: TokenData = Depends(require_role(OWNER))):
     a = _adapter_or_404(provider)
     _need_plan(token_data)
+    if not getattr(a, "oauth", True):
+        raise _err(409, "key_only", f"{a.label} se connecte avec une clé API.")
     if not a.configured() or not key_ok():
         raise _err(409, "not_configured", f"La connexion {a.label} n'est pas encore ouverte.")
     state = secrets.token_urlsafe(32)
@@ -822,6 +896,15 @@ def _back(ok: bool, why: str = "") -> RedirectResponse:
     return resp
 
 
+def _door(provider: str) -> str:
+    """The exact https address the caisse calls (env) — else the public app's."""
+    exact = (os.environ.get(f"{provider.upper()}_WEBHOOK_URL") or "").strip()
+    if exact:
+        return exact
+    base = (os.environ.get("PUBLIC_APP_URL") or "").strip().rstrip("/")
+    return f"{base}/api/pos/{provider}/webhook" if base else ""
+
+
 def _link(a, tid: str, tok: Dict[str, Any], by: Optional[str], via: str) -> Optional[str]:
     """The caisse account → this business (OAuth or a key). None when linked, else why not."""
     mid = tok.get("merchant_id")
@@ -836,6 +919,11 @@ def _link(a, tid: str, tok: Dict[str, Any], by: Optional[str], via: str) -> Opti
         locs = a.list_locations(tok["access_token"])
     except PosError:
         name, locs = a.label, []
+    if hasattr(a, "on_connect"):                     # Zelty: order.ended → our door, with this connection's secret
+        try:
+            tok = {**tok, **(a.on_connect(tok["access_token"], _door(a.name)) or {})}
+        except PosError as e:
+            print(f"pos: webhook not subscribed, the catch-up reads the orders: {e}")
     stores = _stores(tid)
     now = _now()
     mine = _db.pos_connections.find_one({"tenant_id": tid, "provider": a.name}, {"_id": 0})
@@ -882,6 +970,10 @@ def connect_key(provider: str, body: KeyIn, token_data: TokenData = Depends(requ
     try:
         me = a.whoami(key)
     except PosError as e:
+        if e.code == "brand_key":
+            raise _err(400, "brand_key", str(e))
+        if e.code in ("rate_limited", "unreachable"):
+            raise _err(502, "unreachable", f"{a.label} ne répond pas : réessayez dans un instant.")
         if e.code in ("unauthorized", "not_found", "no_merchant") or (e.status and 400 <= e.status < 500):
             raise _err(400, "bad_key", f"{a.label} ne reconnaît pas cette clé.")
         raise _err(502, "unreachable", f"{a.label} ne répond pas : réessayez dans un instant.")

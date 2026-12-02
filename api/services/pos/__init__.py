@@ -13,7 +13,7 @@ from services.pos.base import PosError  # noqa: F401
 # AND previews, which share the production database) until its switch is set
 # there. On a laptop and in the tests it is always on. User 2026-12-01: SumUp
 # hidden until its payment is proven on SumUp's own servers.
-SWITCHES = {"sumup": "SUMUP_ENABLED"}
+SWITCHES = {"sumup": "SUMUP_ENABLED", "zelty": "ZELTY_ENABLED"}
 _ON = ("1", "true", "on", "yes")
 
 
@@ -21,7 +21,8 @@ def adapters():
     """Every plug FidClic knows, by name."""
     from services.pos.square import SquareAdapter
     from services.pos.sumup import SumUpAdapter
-    return {"square": SquareAdapter, "sumup": SumUpAdapter}
+    from services.pos.zelty import ZeltyAdapter
+    return {"square": SquareAdapter, "sumup": SumUpAdapter, "zelty": ZeltyAdapter}
 
 
 def offered(name: str) -> bool:
