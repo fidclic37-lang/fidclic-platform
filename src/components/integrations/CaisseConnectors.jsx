@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, AlertTriangle, Loader2, RotateCw, Unplug, Store, ExternalLink } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Loader2, RotateCw, Unplug, Store, ExternalLink, KeyRound } from 'lucide-react';
 import { ownerAPI } from '../../lib/api';
 
 /* Paramètres › API & Intégrations › Caisse (api/features/pos_connectors.py).
@@ -27,6 +27,24 @@ function Status({ c }) {
   return <span className="inline-flex items-center gap-1 rounded-md bg-[#FEF2F2] px-2 py-0.5 text-[12px] font-semibold text-[#B91C1C]"><AlertTriangle size={13} /> À reconnecter</span>;
 }
 
+/* A caisse that connects with a key the owner pastes (Zelty: Marketplace › FidClic › Activer). */
+function KeyConnect({ p, act, busy, canEdit }) {
+  const [key, setKey] = useState('');
+  return (
+    <form className="mt-3 flex flex-wrap items-end gap-2" data-testid={`key-${p.name}`} onSubmit={(e) => {
+      e.preventDefault();
+      act(`key-${p.name}`, () => ownerAPI.posConnectKey(p.name, key.trim()), `${p.label} connecté.`).then((done) => done && setKey(''));
+    }}>
+      <label className="text-[12px] text-[#64748B]">Clé API {p.label} ({p.key_hint || 'Développeurs › Clés API'})
+        <input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} disabled={!canEdit}
+          className="mt-1 block h-10 w-72 max-w-full rounded-lg border border-[#DCE3EE] px-2 text-[13px]" /></label>
+      <button type="submit" disabled={!canEdit || !!busy || key.trim().length < 8}
+        className="inline-flex h-10 items-center gap-2 rounded-xl border border-[#DCE3EE] bg-white px-4 text-[13.5px] font-medium text-[#2F6BFF] disabled:opacity-50">
+        {busy === `key-${p.name}` ? <Loader2 size={15} className="animate-spin" /> : <KeyRound size={15} />} Connecter {p.label} avec la clé</button>
+    </form>
+  );
+}
+
 export default function CaisseConnectors({ canEdit = true }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
@@ -52,10 +70,11 @@ export default function CaisseConnectors({ canEdit = true }) {
     } catch { /* ignore */ }
   }, []);
 
-  const act = async (key, fn, ok) => {
+  const act = async (key, fn, ok) => {  // true when done (a form then clears what was typed)
     setBusy(key);
-    try { const r = await fn(); if (ok) setMsg({ ok: true, text: typeof ok === 'function' ? ok(r) : ok }); load(); } catch (e) { setMsg({ ok: false, text: detail(e, 'Action impossible.') }); }
+    try { const r = await fn(); if (ok) setMsg({ ok: true, text: typeof ok === 'function' ? ok(r) : ok }); load(); } catch (e) { setMsg({ ok: false, text: detail(e, 'Action impossible.') }); setBusy(''); return false; }
     setBusy('');
+    return true;
   };
   const connect = (name) => act(`connect-${name}`, async () => {
     const { data } = await ownerAPI.posConnect(name);
@@ -124,14 +143,17 @@ export default function CaisseConnectors({ canEdit = true }) {
         <h2 className="text-[16px] font-bold text-[#0B1C3F]">Connecter une caisse</h2>
         <p className="mb-3 text-[13px] text-[#64748B]">Le client montre sa carte FidClic, la caisse la scanne, et la vente arrive toute seule dans FidClic : passages, points et récompenses, sans rien retaper.</p>
         <div className="flex flex-wrap gap-2">
-          {d.providers.filter((p) => !connectedNames.has(p.name)).map((p) => (
+          {d.providers.filter((p) => !connectedNames.has(p.name) && p.oauth !== false).map((p) => (
             <button key={p.name} type="button" disabled={!canEdit || !p.configured || !!busy} onClick={() => connect(p.name)}
               className="inline-flex h-10 items-center gap-2 rounded-xl px-4 text-[13.5px] font-medium text-white disabled:opacity-50" style={{ background: BLUE }}>
               {busy === `connect-${p.name}` ? <Loader2 size={15} className="animate-spin" /> : <ExternalLink size={15} />} Connecter {p.label}{!p.configured && ' (bientôt)'}
             </button>
           ))}
-          {d.providers.every((p) => connectedNames.has(p.name)) && <p className="text-[13px] text-[#64748B]">Toutes les caisses disponibles sont connectées. Zelty, L’Addition, Lightspeed… arrivent ensuite.</p>}
+          {d.providers.every((p) => connectedNames.has(p.name)) && <p className="text-[13px] text-[#64748B]">Toutes les caisses disponibles sont connectées. L’Addition, Lightspeed… arrivent ensuite.</p>}
         </div>
+        {d.providers.filter((p) => p.key_connect && !connectedNames.has(p.name)).map((p) => (
+          <KeyConnect key={p.name} p={p} act={act} busy={busy} canEdit={canEdit} />
+        ))}
       </section>
     </div>
   );
