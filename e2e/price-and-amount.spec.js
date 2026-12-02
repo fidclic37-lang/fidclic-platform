@@ -83,3 +83,37 @@ test.describe.serial('money typed by mistake', () => {
     await expect(amount).toBeEditable();
   });
 });
+
+test.describe('un montant effacé rend la main au catalogue (2026-12-02)', () => {
+  test.use({ viewport: { width: 1536, height: 960 } });
+
+  test('taper puis effacer : le total du catalogue revient', async ({ page, request }) => {
+    const H = await asOwner(page, request);
+    const name = `Thé test ${Date.now() % 100000}`;
+    const made = await request.post('/api/owner/catalogue/products', { headers: H, data: { name, price: 12 } });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const clients = await (await request.get('/api/owner/clients/list?per_page=5', { headers: H })).json();
+    const card = (clients.rows || [])[0]?.barcode_id;
+    expect(card, 'the seed has a client to scan').toBeTruthy();
+
+    await page.goto('/dashboard/scan');
+    await page.getByRole('button', { name: 'Saisir le code' }).click();
+    await page.locator('#scan-card-id').fill(card);
+    await expect(page.getByText('Client scanné')).toBeVisible({ timeout: 10_000 });
+
+    const amount = page.getByPlaceholder('0,00');
+    await page.getByRole('button', { name: /Choisir un (service|produit)/ }).click();
+    const drawer = page.getByRole('dialog');
+    await drawer.getByRole('button', { name: `Plus ${name}` }).click();
+    await drawer.getByRole('button', { name: /Ajouter/ }).click();
+    await expect(amount, 'le catalogue remplit le montant tout seul').toHaveValue(/^12[.,]00$/);
+
+    await amount.fill('5');                 // the cashier types over it…
+    await expect(amount).toHaveValue('5');
+    await expect(page.getByRole('button', { name: 'Revenir au montant du catalogue' })).toBeVisible();
+    await amount.fill('');                  // …then erases: the catalogue total must come back by itself
+    await amount.blur();
+    await expect(amount, 'un champ vidé rend la main au catalogue').toHaveValue(/^12[.,]00$/);
+    await expect(page.getByRole('button', { name: 'Revenir au montant du catalogue' })).toHaveCount(0);
+  });
+});
