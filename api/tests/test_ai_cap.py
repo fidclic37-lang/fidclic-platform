@@ -1,8 +1,8 @@
 """
-The platform's daily AI cap grows with the shops (user, 2026-11-04): active
-shops × 2 €, never under 20 € nor over 200 € a day; each shop at most 2 € a
-day whatever the cap; the super admin may change each number or fix the cap
-by hand (0 still stops every call).
+The platform's daily AI cap is a FIXED amount the super admin sets (user,
+2026-12-02; the old « active shops × € » mode is gone — fake trial shops
+inflated it). Default 20 €/day, 0 stops every call; each shop at most 2 € a
+day whatever the cap. Active shops are still counted, for the page only.
 
 Run: cd api && /usr/local/bin/python3 tests/test_ai_cap.py
 """
@@ -81,20 +81,12 @@ def main():
             db.platform_settings.insert_one({"key": "ai_meter", **settings})
         AM._ACTIVE.clear()
 
-    print("Le plafond suit les commerces")
+    print("Le plafond est fixe, quel que soit le nombre de commerces")
     reset()
     shops(0)
-    check("no shop: the floor, 20 €", AM.global_cap() == 20.0, AM.global_cap())
-    shops(5)
-    check("5 shops × 2 € = 10 € → still the floor, 20 €", AM.global_cap() == 20.0)
-    shops(10)
-    check("10 shops → 20 €", AM.global_cap() == 20.0)
-    shops(11)
-    check("11 shops → 22 €", AM.global_cap() == 22.0)
-    shops(30, 15)
-    check("30 paying + 15 on trial → 90 €", AM.global_cap() == 90.0, AM.global_cap())
-    shops(100, 1)
-    check("101 shops → the ceiling, 200 €", AM.global_cap() == 200.0)
+    check("no shop: 20 € (the default)", AM.global_cap() == 20.0, AM.global_cap())
+    shops(100, 15)
+    check("115 shops: still 20 € — fake trials raise nothing", AM.global_cap() == 20.0, AM.global_cap())
     shops(12, 0, [{"id": "r", "subscription_status": "active", "is_active": True, "resiliated_at": clock[0]},
                   {"id": "u", "subscription_status": "past_due", "is_active": True},
                   {"id": "s", "subscription_status": "active", "is_active": True, "suspended_at": clock[0]},
@@ -103,13 +95,13 @@ def main():
                   {"id": "c", "subscription_status": "canceled", "is_active": True}])
     check("résiliés, unpaid, suspended, switched off, expired trials and cancelled ones do not count", AM.active_shops() == 12, AM.active_shops())
 
-    print("Compté une fois toutes les 10 minutes")
+    print("Les commerces actifs restent comptés (pour la page), toutes les 10 minutes")
     shops(20)
-    check("20 shops → 40 €", AM.global_cap() == 40.0)
+    check("20 shops counted", AM.active_shops() == 20)
     db.tenants.insert_many([{"id": f"n{i}", "subscription_status": "active", "is_active": True} for i in range(10)])
-    check("10 new shops: same cap within 10 minutes", AM.global_cap() == 40.0)
+    check("10 new shops: same count within 10 minutes", AM.active_shops() == 20)
     clock[0] += dt.timedelta(minutes=11)
-    check("…counted after 10 minutes", AM.global_cap() == 60.0, AM.global_cap())
+    check("…counted after 10 minutes", AM.active_shops() == 30, AM.active_shops())
     clock[0] = dt.datetime(2026, 11, 10, 9, 0, tzinfo=UTC)
 
     print("Un commerce : 2 € par jour, quel que soit le plafond")
@@ -123,7 +115,7 @@ def main():
         check("…another shop answers", llm.complete("s", "u") == "Bonjour à vous")
     reset(shop_day_eur=0.5)
     check("the super admin's number is used", AM._shop_day_cap() == 0.5)
-    reset(cap_mode="fixed", global_day_eur=1.0)
+    reset(global_day_eur=1.0)
     check("never more than the platform's cap itself", AM._shop_day_cap() == 1.0)
 
     print("Le plafond tient")
@@ -134,46 +126,34 @@ def main():
         check("the platform's day full: refused, « global »", llm.complete("s", "u") is None and AM.blocked_reason() == "global")
     check("the alert names the cap in force", "20.00 €" in (db.platform_alerts.find_one({"kind": "ai_global"}) or {}).get("text", ""),
           db.platform_alerts.find_one({"kind": "ai_global"}))
-    shops(50)
+    db.platform_settings.update_one({"key": "ai_meter"}, {"$set": {"key": "ai_meter", "global_day_eur": 40}}, upsert=True)
     with AM.scope(tenant_id="a1", feature="support"):
-        check("more shops, a higher cap: answers again", llm.complete("s", "u") == "Bonjour à vous")
+        check("the super admin raises the cap: answers again", llm.complete("s", "u") == "Bonjour à vous")
 
     print("Le super admin")
-    reset(cap_mode="fixed", global_day_eur=0)
+    reset(global_day_eur=0)
     shops(50)
     with AM.scope(tenant_id="a1", feature="support"):
-        check("fixed at 0: every call stopped (the emergency switch)", llm.complete("s", "u") is None and AM.blocked_reason() == "global")
-    reset(cap_mode="fixed", global_day_eur=35)
-    check("fixed: his number, whatever the shops", AM.global_cap() == 35.0)
-    reset(per_shop_eur=3, cap_min_eur=10, cap_max_eur=100)
-    shops(20)
-    check("his numbers in auto: 20 × 3 = 60 €", AM.global_cap() == 60.0)
-    shops(40)
-    check("…up to his ceiling", AM.global_cap() == 100.0)
-    shops(1)
-    check("…down to his floor", AM.global_cap() == 10.0)
+        check("0 €: every call stopped (the emergency switch)", llm.complete("s", "u") is None and AM.blocked_reason() == "global")
+    reset(global_day_eur=35)
+    check("his number, whatever the shops", AM.global_cap() == 35.0)
     reset()
     shops(30)
     d = http("GET", "/api/admin/ai/costs", BOSS).json()
-    check("the page says: auto, 30 shops, 60 €", d["summary"]["global_day_eur"] == 60.0 and d["summary"]["active_shops"] == 30
-          and d["settings"]["cap_mode"] == "auto", d["summary"])
-    check("…and the numbers behind it", {"per_shop_eur": 2.0, "cap_min_eur": 20.0, "cap_max_eur": 200.0, "shop_day_eur": 2.0}.items() <= d["settings"].items(),
-          d["settings"])
-    r = http("PUT", "/api/admin/ai/costs/settings", BOSS, json={"cap_mode": "fixed", "global_day_eur": 50})
-    check("switch to fixed, 50 €", r.status_code == 200 and AM.global_cap() == 50.0, r.text[:200])
-    check("audited", db.audit_logs.find_one({"action": "ai_meter.settings", "meta.cap_mode": "fixed"}))
-    r = http("PUT", "/api/admin/ai/costs/settings", BOSS, json={"cap_mode": "auto", "per_shop_eur": 4, "cap_min_eur": 30, "cap_max_eur": 300, "shop_day_eur": 3})
-    check("back to auto with his numbers", r.status_code == 200 and AM.global_cap() == 120.0 and AM._shop_day_cap() == 3.0, (r.text[:200], AM.global_cap()))
-    for bad in ({"cap_mode": "maybe"}, {"per_shop_eur": -1}, {"cap_min_eur": 50, "cap_max_eur": 40}, {"cap_max_eur": 5000},
-                {"shop_day_eur": -2}, {"cap_min_eur": {"$gt": 0}}):
+    check("the page says: 20 €, 30 shops counted", d["summary"]["global_day_eur"] == 20.0 and d["summary"]["active_shops"] == 30,
+          d["summary"])
+    check("…and no « auto » knobs any more", "global_day_eur" in d["settings"]
+          and not any(k in d["settings"] for k in ("cap_mode", "per_shop_eur", "cap_min_eur", "cap_max_eur")), d["settings"])
+    r = http("PUT", "/api/admin/ai/costs/settings", BOSS, json={"global_day_eur": 50})
+    check("the super admin sets 50 €", r.status_code == 200 and AM.global_cap() == 50.0, r.text[:200])
+    check("audited", db.audit_logs.find_one({"action": "ai_meter.settings", "meta.global_day_eur": 50}))
+    for bad in ({"global_day_eur": -1}, {"global_day_eur": 5000}, {"shop_day_eur": -2}, {"global_day_eur": {"$gt": 0}}):
         r = http("PUT", "/api/admin/ai/costs/settings", BOSS, json=bad)
         check(f"refused: {bad}", r.status_code == 422, r.status_code)
-    r = http("PUT", "/api/admin/ai/costs/settings", BOSS, json={"cap_min_eur": 500})
-    check("a floor above the ceiling already saved is refused", r.status_code == 422, (r.status_code, r.text[:200]))
     PA._cache.clear()
-    r = http("PUT", "/api/admin/ai/costs/settings", READER, json={"cap_mode": "fixed", "global_day_eur": 0})
-    check("a team member with « Voir » only cannot change it", r.status_code == 403 and AM.global_cap() == 120.0)
-    check("nobody: refused", http("PUT", "/api/admin/ai/costs/settings", {}, json={"cap_mode": "fixed"}).status_code in (401, 403))
+    r = http("PUT", "/api/admin/ai/costs/settings", READER, json={"global_day_eur": 0})
+    check("a team member with « Voir » only cannot change it", r.status_code == 403 and AM.global_cap() == 50.0)
+    check("nobody: refused", http("PUT", "/api/admin/ai/costs/settings", {}, json={"global_day_eur": 1}).status_code in (401, 403))
 
     print()
     print(f"{passed} passed, {failed} failed")
