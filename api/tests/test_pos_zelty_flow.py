@@ -61,7 +61,9 @@ with mongomock.patch(servers=(("localhost", 27017),)):
         return out
 
     # ---- Zelty, played by a fake -----------------------------------------
-    keys = {"ZK-BURGER": 119, "ZK-OTHER": 120, "ZK-BRAND": None, "ZK-MARKET": 121}
+    # a real Zelty key is base64-like: « = » padding, maybe « + » and « / » (sandbox key, 2026-12-05)
+    B64KEY = "Zk9+aB/cD3eF4gH5iJ6kL7mN8oP9q=="
+    keys = {"ZK-BURGER": 119, "ZK-OTHER": 120, "ZK-BRAND": None, "ZK-MARKET": 121, B64KEY: 122}
     zelty = {"calls": [], "subs": {}, "secrets": {}, "orders": [], "customers": {}, "updated": [], "next": 5000}
 
     def fake_http(method, path, token=None, json=None, params=None):
@@ -128,6 +130,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
         {"id": "t1", "slug": "burger", "name": "Burger Lumière", "plan": "vip", "subscription_status": "active", "created_at": now},
         {"id": "t2", "slug": "boul", "name": "Boulangerie", "plan": "silver", "subscription_status": "active", "created_at": now},
         {"id": "t3", "slug": "cafe", "name": "Café", "plan": "vip", "subscription_status": "active", "created_at": now},
+        {"id": "t4", "slug": "pizz", "name": "Pizzeria", "plan": "vip", "subscription_status": "active", "created_at": now},
     ])
     db.card_templates.insert_one({"tenant_id": "t1", "reward_threshold_stamps": 5, "visits_per_stamp": 1})
     db.tenant_catalog.insert_one({"tenant_id": "t1", "items": [{"id": "it-burger", "name": "Burger lumière", "price": 9.0},
@@ -135,11 +138,13 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     db.users.insert_many([{"email": "o@burger.fr", "role": "business_owner", "tenant_id": "t1"},
                           {"email": "m@burger.fr", "role": "manager", "tenant_id": "t1"},
                           {"email": "o@boul.fr", "role": "business_owner", "tenant_id": "t2"},
-                          {"email": "o@cafe.fr", "role": "business_owner", "tenant_id": "t3"}])
+                          {"email": "o@cafe.fr", "role": "business_owner", "tenant_id": "t3"},
+                          {"email": "o@pizz.fr", "role": "business_owner", "tenant_id": "t4"}])
     OWN = auth.create_access_token({"sub": "o@burger.fr", "role": "business_owner", "tenant_id": "t1"})
     MAN = auth.create_access_token({"sub": "m@burger.fr", "role": "manager", "tenant_id": "t1"})
     OWN2 = auth.create_access_token({"sub": "o@boul.fr", "role": "business_owner", "tenant_id": "t2"})
     OWN3 = auth.create_access_token({"sub": "o@cafe.fr", "role": "business_owner", "tenant_id": "t3"})
+    OWN4 = auth.create_access_token({"sub": "o@pizz.fr", "role": "business_owner", "tenant_id": "t4"})
     db.customers.insert_many([
         {"id": "c1", "tenant_id": "t1", "barcode_id": "FT-AAA111", "name": "Inès Fontaine", "phone": "0612345678", "email": "ines@ex.fr",
          "visits": 0, "points": 0, "total_amount_paid": 0, "created_at": now},
@@ -167,6 +172,14 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check(f"a brand key → 400, « clé du restaurant » ({r.status_code} {r.text[:120]})", r.status_code == 400 and "restaurant" in r.text)
     r = http("POST", "/api/owner/pos/zelty/connect-key", bearer=OWN, json={"api_key": "ZK BURGER <script>"})
     check(f"a key with odd characters → 400 before Zelty is asked ({r.status_code})", r.status_code == 400)
+    r = http("POST", "/api/owner/pos/zelty/connect-key", bearer=OWN4, json={"api_key": "  " + B64KEY + " "})
+    check(f"a real-shaped Zelty key (base64: « = », « + », « / ») connects ({r.status_code} {r.text[:100]})",
+          r.status_code == 200 and (db.pos_connections.find_one({"tenant_id": "t4", "provider": "zelty"}) or {}).get("merchant_id") == "122")
+    for bad in ("ZK BURGER", "ZK-<b>x</b>", "ZK\nBURGER", "ZK;DROP", "ZK\"quote"):
+        r = http("POST", "/api/owner/pos/zelty/connect-key", bearer=OWN4, json={"api_key": bad + "-123456"})
+        if r.status_code != 400:
+            break
+    check("…spaces inside, tags, new lines, quotes and « ; » are still refused", r.status_code == 400)
     r = http("POST", "/api/owner/pos/zelty/connect-key", bearer=OWN, json={"api_key": "ZK-BURGER"})
     check(f"the restaurant key connects ({r.status_code})", r.status_code == 200)
     conn = db.pos_connections.find_one({"tenant_id": "t1", "provider": "zelty"})
