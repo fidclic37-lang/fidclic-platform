@@ -186,8 +186,14 @@ def rest(oid, status="closed", amount=1000, closed="2026-12-02T10:00:00+01:00", 
 
 
 def orders(json=None, params=None):
-    pages["n"] += 1
     q = dict(params or [])
+    if q.get("noz") == "1":
+        # closed today, not yet in a Z closure: from/to never returns these (sandbox 2026-12-05)
+        pages.setdefault("noz", 0)
+        pages["noz"] += 1
+        return 200, {"orders": [rest(600, closed="2026-12-02T11:30:00+01:00"), rest(1), rest(601, status="cancelled", amount=300,
+                                                                                         closed="2026-12-02T11:40:00+01:00")], "errno": 0}
+    pages["n"] += 1
     off = int(q.get("offset") or 0)
     if off == 0:
         return 200, {"orders": [rest(i) for i in range(1, 201)], "errno": 0}
@@ -205,8 +211,14 @@ check("from/to are dates, cancelled included, customer and items expanded",
       p0.get("from") == "2026-12-02" and p0.get("to") == "2026-12-02" and p0.get("include_cancelled") == "1"
       and ("expand[]", "customer") in calls[0]["params"] and ("expand[]", "items") in calls[0]["params"])
 check(f"pages of 200 followed ({pages['n']} calls)", pages["n"] == 2 and dict(calls[1]["params"]).get("offset") == "200")
+nozc = [c for c in calls if dict(c["params"] or []).get("noz") == "1"]
+check("the orders not yet in a Z closure are read too (noz=1, cancelled included, expanded)",
+      len(nozc) == 1 and dict(nozc[0]["params"]).get("include_cancelled") == "1" and ("expand[]", "customer") in nozc[0]["params"])
 ids = {x["ticket_id"] for x in ts}
 check("closed orders in the window are sales", "1" in ids and "200" in ids)
+check("…and today's, before the Z closure (noz)", "600" in ids and any(x["ticket_id"] == "601:cancelled" for x in ts))
+tids = [x["ticket_id"] for x in ts]
+check(f"an order in both lists is one ticket ({len(tids)} tickets)", len(tids) == len(set(tids)))
 check("an order closed outside the window is left out", "500" not in ids)
 check("a cancelled order → its refund", any(x["ticket_id"] == "501:cancelled" and x["kind"] == "refund" and x["refund_of"] == "501" for x in ts))
 check("an open order → nothing", not any(x["ticket_id"].startswith("502") for x in ts))
@@ -216,7 +228,7 @@ check("the REST shape gives the same ticket (amount, card code, products)",
 calls.clear(); pages["n"] = 0
 answers[("GET", "/orders")] = (200, {"orders": [], "errno": 0})
 a.list_tickets("KEY-1", ["119"], dt.datetime(2026, 10, 1, tzinfo=dt.timezone.utc), dt.datetime(2026, 12, 2, tzinfo=dt.timezone.utc))
-spans = [(dict(c["params"])["from"], dict(c["params"])["to"]) for c in calls]
+spans = [(dict(c["params"])["from"], dict(c["params"])["to"]) for c in calls if "from" in dict(c["params"])]
 okspan = all((dt.date.fromisoformat(t) - dt.date.fromisoformat(f)).days <= 30 for f, t in spans)
 check(f"a long gap is read in windows of at most 31 days ({spans})", len(spans) == 3 and okspan
       and spans[0][0] == "2026-10-01" and spans[-1][1] == "2026-12-02")

@@ -279,23 +279,30 @@ class ZeltyAdapter:
                             o.get("customer"), o.get("items"), o.get("closed_at") or o.get("created_at"))
 
     def list_tickets(self, token: str, location_ids: List[str], begin: datetime, end: datetime) -> List[Dict[str, Any]]:
-        out: List[Dict[str, Any]] = []
-        day, last = begin.astimezone(timezone.utc).date(), end.astimezone(timezone.utc).date()
+        """Every order closed (or cancelled) between begin and end. Zelty's from/to read the fiscal
+        day of a Z closure: an order closed today, before the restaurant's Z, is only in noz=1
+        (sandbox 2026-12-05: 5 orders of the day, 0 by from/to, 5 by noz) — both are read."""
+        found: Dict[str, Dict[str, Any]] = {}
         lo, hi = begin - timedelta(minutes=5), end + timedelta(minutes=5)
-        while day <= last:
-            stop = min(last, day + timedelta(days=WINDOW_DAYS - 1))
+
+        def pages(base: List[Tuple[str, str]]) -> None:
             for n in range(MAX_PAGES):
-                q = [("from", day.isoformat()), ("to", stop.isoformat()), ("include_cancelled", "1"), *EXPAND,
-                     ("limit", str(PAGE)), ("offset", str(n * PAGE))]
+                q = [*base, ("include_cancelled", "1"), *EXPAND, ("limit", str(PAGE)), ("offset", str(n * PAGE))]
                 rows = self._call("GET", "/orders", token=token, params=q).get("orders") or []
                 for o in rows:
                     t = self._rest(o) if isinstance(o, dict) else None
                     if t and lo <= t["at"] <= hi:
-                        out.append(t)
+                        found.setdefault(t["ticket_id"], t)
                 if len(rows) < PAGE:
-                    break
+                    return
+
+        day, last = begin.astimezone(timezone.utc).date(), end.astimezone(timezone.utc).date()
+        while day <= last:
+            stop = min(last, day + timedelta(days=WINDOW_DAYS - 1))
+            pages([("from", day.isoformat()), ("to", stop.isoformat())])
             day = stop + timedelta(days=1)
-        return out
+        pages([("noz", "1")])
+        return list(found.values())
 
     def get_sale(self, token: str, ticket_id: str) -> Optional[Dict[str, Any]]:
         try:
