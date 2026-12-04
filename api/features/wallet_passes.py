@@ -1775,7 +1775,10 @@ def build_pass_json(payload: Dict[str, Any]) -> Dict[str, Any]:
         {"key": "pending_rewards", "label": "Récompense à récupérer",
          "value": (f"{pending} récompense{'s' if pending > 1 else ''} à récupérer : {reward}. "
                    "Présentez votre carte en caisse.") if pending else "Aucune pour le moment.",
-         "changeMessage": "%@"},
+         # Apple shows this on the lock screen when the value changes: with a
+         # bare « %@ », a reward used at the till rang as just « Aucune pour
+         # le moment. » — meaningless alone (user, 2026-12-02).
+         "changeMessage": "Récompense : %@"},
         {"key": "program", "label": "Programme de fidélité",
          "value": f"{reward} tous les {threshold} tampons." if stamp_prog
          else (f"{reward} dès {reward_points} points." if reward_points else f"{reward}.")},
