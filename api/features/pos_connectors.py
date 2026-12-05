@@ -1064,7 +1064,8 @@ def connect_key(provider: str, body: KeyIn, token_data: TokenData = Depends(requ
     if not getattr(a, "key_connect", False) or not key_ok():
         raise _err(409, "not_configured", f"{a.label} ne se connecte pas avec une clé.")
     key = body.api_key.strip()
-    if not re.fullmatch(r"[A-Za-z0-9_\-\.]{8,300}", key):
+    # keys are base64-like: Zelty's carry « = » padding (sandbox key, 2026-12-05), « + » and « / » too
+    if not re.fullmatch(r"[A-Za-z0-9_\-\.=+/]{8,300}", key):
         raise _err(400, "bad_key", "Clé API invalide : copiez-la telle quelle depuis votre compte " + a.label + ".")
     try:
         me = a.whoami(key)
