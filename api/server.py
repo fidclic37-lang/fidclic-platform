@@ -13724,6 +13724,13 @@ _cache_purge_once()
 _boot_marker.mark(db)
 
 
+# Outermost: a database outage met by a MIDDLEWARE (before any route, where the
+# exception handler above never runs) is the same readable 503, never a bare
+# 500 (services/db_outage). Added last, so it wraps every other middleware.
+from services import db_outage as _DBO  # noqa: E402
+app.add_middleware(_DBO.Middleware)
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("server:app", host="0.0.0.0", port=8001, reload=True)

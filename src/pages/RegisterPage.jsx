@@ -11,6 +11,7 @@ import { onboardingPath } from '../lib/onboarding';
 import { authAPI, platformAPI } from '../lib/api';
 import { OWNER_HOME } from '../lib/modules';
 import PhoneField, { phoneValueError } from '../components/PhoneField';
+import { authErrorMessage } from '../lib/authErrors';
 
 /**
  * RegisterPage — step 1 of 3 ("Vos informations"), from the approved mockup:
@@ -80,7 +81,7 @@ const RegisterPage = () => {
       const session = await register({ ...form, role: 'business_owner' });
       navigate(onboardingPath({ role: 'business_owner', ...session }) || OWNER_HOME);
     } catch (err) {
-      setError(err?.response?.data?.detail || err?.message || t('auth.register_failed'));
+      setError(authErrorMessage(err, t('auth.register_failed'), t));
     } finally { setLoading(false); }
   };
 

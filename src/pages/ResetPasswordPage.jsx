@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { passwordRules, passwordValid } from '../lib/passwordPolicy';
 import api from '../lib/api';
+import { authErrorMessage } from '../lib/authErrors';
 
 /**
  * ResetPasswordPage — /reinitialiser?token=…  (public)
@@ -31,7 +32,7 @@ export default function ResetPasswordPage({ invite = false }) {
       await api.post('/auth/reset-password', { token, new_password: pwd });
       setDone(true);
     } catch (ex) {
-      setErr(ex?.response?.data?.detail || 'Réinitialisation impossible.');
+      setErr(authErrorMessage(ex, 'Réinitialisation impossible.'));
     } finally { setBusy(false); }
   };
 

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Mail, Lock, Eye, EyeOff, ArrowRight, ShieldCheck } from 'lucide-react';
 import SocialAuthButtons, { routeAfterAuth } from '../components/SocialAuthButtons';
 import api from '../lib/api';
+import { authErrorMessage, isOutage, serverSentence } from '../lib/authErrors';
 
 /**
  * LoginPage — the approved mockup: a soft-blue welcome panel on the left,
@@ -54,10 +55,9 @@ const LoginPage = () => {
     } catch (err) {
       // No answer, or a 5xx (database down, Vercel timeout): an outage, never
       // « mot de passe incorrect » — that is what people saw on 2026-11-03.
-      const status = err?.response?.status;
-      const detail = err?.response?.data?.detail;
-      if (!err?.response || status >= 500) setError(t('auth.service_unavailable'));
-      else setError(detail && detail !== 'Incorrect credentials' ? detail : t('auth.invalid_credentials'));
+      // The server's English « Incorrect credentials » is shown in French.
+      setError(serverSentence(err) === 'Incorrect credentials'
+        ? t('auth.invalid_credentials') : authErrorMessage(err, t('auth.invalid_credentials'), t));
     } finally {
       setLoading(false);
     }
@@ -66,7 +66,12 @@ const LoginPage = () => {
   const sendReset = async () => {
     const email = (resetEmail || form.email).trim();
     if (!email.includes('@')) return setError(t('auth.email_required'));
-    try { await api.post('/auth/forgot-password', { email }); } catch (_e) { /* neutral by design */ }
+    // Neutral by design (never says whether the address has an account)…
+    // but an outage is not an answer: « l'email est parti » would be a lie.
+    try { await api.post('/auth/forgot-password', { email }); } catch (e) {
+      if (isOutage(e)) return setError(authErrorMessage(e, '', t));
+    }
+    setError('');
     setForgot('sent');
   };
 
