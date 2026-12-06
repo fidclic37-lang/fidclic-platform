@@ -203,24 +203,23 @@ def main():
     check("raised by the super admin: no longer at its limit", AM.state("t1")["blocked"] is None and ask() == "Bonjour")
     http("PUT", "/api/admin/ai/costs/shops/t1", headers=BOSS, json={"budget_eur": None})
     reset()
-    db.platform_settings.update_one({"key": "ai_meter"}, {"$set": {"key": "ai_meter", "global_day_eur": 1.0, "cap_mode": "fixed"}}, upsert=True)
-    db.ai_spend.update_one({"_id": AM.key_day(None)}, {"$set": {"eur": 0.999}}, upsert=True)
-    check("the platform's last call that does not fit: refused", ask("t3") is None)
+    db.platform_settings.update_one({"key": "ai_meter"}, {"$set": {"key": "ai_meter", "global_day_eur": 0}}, upsert=True)
+    check("the emergency stop: refused", ask("t3") is None)
     check("…the platform counts as paused, one alert", AM.state("t3")["blocked"] == "global"
           and db.platform_alerts.count_documents({"kind": "ai_global"}) == 1)
 
-    print("Plafond global de la plateforme")
+    print("Arrêt d'urgence de la plateforme (plus de plafond du jour, 2026-12-05)")
     reset()
-    check("PUT settings: 1 € a day", http("PUT", "/api/admin/ai/costs/settings", headers=BOSS,
-                                          json={"global_day_eur": 1.0}).status_code == 200)
-    usage["output_tokens"] = 120_000                         # ≈ 1,1 €
-    ask("t3")
-    check("past the cap: every shop is paused", ask("t2") is None and ask("t3") is None)
+    check("PUT settings: stop every call", http("PUT", "/api/admin/ai/costs/settings", headers=BOSS,
+                                                json={"ai_stopped": True}).status_code == 200)
+    check("every shop is stopped", ask("t2") is None and ask("t3") is None)
     check("the super admin's own assistant too", ask(None, feature="admin_ai", user="boss@fidclic.com") is None)
     check("one alert for the day", db.platform_alerts.count_documents({"kind": "ai_global"}) == 1)
     clock[0] = BASE + dt.timedelta(days=1)
+    check("the next day it is still stopped (only the super admin restarts it)", ask("t2") is None)
+    http("PUT", "/api/admin/ai/costs/settings", headers=BOSS, json={"ai_stopped": False})
     usage["output_tokens"] = 500
-    check("the next day it starts again", ask("t2") == "Bonjour")
+    check("restarted: answers", ask("t2") == "Bonjour")
     check("settings refused when absurd (422)",
           http("PUT", "/api/admin/ai/costs/settings", headers=BOSS, json={"global_day_eur": -5}).status_code == 422
           and http("PUT", "/api/admin/ai/costs/settings", headers=BOSS, json={"plan_budgets": {"silver": -1}}).status_code == 422)
@@ -365,8 +364,8 @@ def main():
           and shops["t3"]["plan_price"] > 0 and "margin_pct" in shops["t3"])
     check("by feature", {f["feature"] for f in d["by_feature"]} >= {"campaign_ai", "copilot"})
     check("30 days of spend for the chart", len(d["by_day"]) == 30)
-    check("today, month, cap, calls and refusals", all(k in d["summary"] for k in ("today_eur", "month_eur", "global_day_eur", "calls_today", "blocked_today", "paused")))
-    check("the settings come along", d["settings"]["plan_budgets"]["vip"] == 25.0 and d["settings"]["global_day_eur"] == 20.0)
+    check("today, month, cap, calls and refusals", all(k in d["summary"] for k in ("today_eur", "month_eur", "ai_stopped", "calls_today", "blocked_today", "paused")))
+    check("the settings come along", d["settings"]["plan_budgets"]["vip"] == 25.0 and "shop_day_eur" in d["settings"] and "global_day_eur" not in d["settings"])
     check("owners and managers: refused", http("GET", "/api/admin/ai/costs", headers=OWNER).status_code in (401, 403)
           and http("GET", "/api/admin/ai/costs", headers=MANAGER).status_code in (401, 403))
     check("each change by the super admin is in the audit log",
@@ -375,10 +374,11 @@ def main():
     print("Pentest (2026-11-02) : les failles corrigées")
     reset()
     db.platform_settings.delete_many({"key": "ai_meter"})           # the real defaults
-    usage["output_tokens"] = 230_000                                  # ≈ 2,1 €: past 10 % of the 20 € day
-    ask("t3")
-    check("one shop cannot eat the platform's day: past 10 % of the cap it waits for tomorrow",
+    db.tenants.update_one({"id": "t3"}, {"$set": {"ai_budget_eur": 300.0}})   # even with a big month (2026-12-05: 15 €/day)
+    db.ai_spend.update_one({"_id": AM.key_day("t3")}, {"$set": {"eur": 14.999}}, upsert=True)
+    check("one shop cannot spend more than 15 € in a day: it waits for tomorrow",
           ask("t3") is None and AM.blocks(reason="shop_day") == 1 and AM.state("t3")["blocked"] == "shop_day")
+    db.tenants.update_one({"id": "t3"}, {"$unset": {"ai_budget_eur": ""}})
     usage["output_tokens"] = 500
     check("…the others go on", ask("t2") == "Bonjour")
     db.tenants.insert_one({"id": "t4", "slug": "trial", "name": "Essai", "plan": "vip", "subscription_status": "trialing", "is_active": True})

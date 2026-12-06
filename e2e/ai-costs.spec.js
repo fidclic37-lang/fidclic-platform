@@ -43,18 +43,32 @@ test('Coûts IA: the figures, a shop budget raised and given back, the limits', 
   after = await (await request.get('/api/admin/ai/costs', { headers: H })).json();
   expect(after.shops.find((s) => s.tenant_id === shop.tenant_id).custom_limit).toBe(false);
 
-  // the limits: one fixed daily cap, the super admin's alone (no « auto » mode any more)
+  // the limits (2026-12-05): no platform day cap, each shop 15 €/day, and the
+  // super admin's « Arrêt d'urgence » that stops every AI call and starts them again
   await expect(page.getByTestId('cost-set-cap_mode')).toHaveCount(0);
+  await expect(page.getByTestId('cost-set-global_day_eur')).toHaveCount(0);
   await expect(page.getByTestId('cost-today')).toContainText(/commerces? actifs?/);
-  await page.getByTestId('cost-set-global_day_eur').fill('30');
+  await expect(page.getByTestId('cost-today')).toContainText('pas de plafond plateforme');
+  await expect(page.getByTestId('cost-set-shop_day_eur')).toHaveValue('15');
   await page.getByTestId('cost-settings-save').click();
   await expect(page.getByText('Limites enregistrées.')).toBeVisible();
   after = await (await request.get('/api/admin/ai/costs', { headers: H })).json();
   expect(after.settings.cap_mode).toBeUndefined();
-  expect(after.summary.global_day_eur).toBe(30);
+  expect(after.settings.global_day_eur).toBeUndefined();
+  expect(after.settings.shop_day_eur).toBe(15);
   expect(after.can_edit).toBe(true);
+
+  page.once('dialog', (dlg) => dlg.accept());
+  await page.getByTestId('cost-stop').click();
+  await expect(page.getByTestId('cost-paused')).toContainText("Arrêt d'urgence");
+  after = await (await request.get('/api/admin/ai/costs', { headers: H })).json();
+  expect(after.summary.ai_stopped).toBe(true);
+  await page.screenshot({ path: 'test-results/ai-costs-stopped.png', fullPage: true });
+  await page.getByTestId('cost-restart').click();
+  await expect(page.getByTestId('cost-paused')).toHaveCount(0);
+  after = await (await request.get('/api/admin/ai/costs', { headers: H })).json();
+  expect(after.summary.ai_stopped).toBe(false);
   await page.screenshot({ path: 'test-results/ai-costs.png', fullPage: true });
-  await request.put('/api/admin/ai/costs/settings', { headers: H, data: { global_day_eur: before.global_day_eur } });
   expect(errors).toEqual([]);
 });
 
