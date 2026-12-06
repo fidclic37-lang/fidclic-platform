@@ -1,0 +1,32 @@
+# Uptime — is app.fidclic.com up? (user, 2026-12-05: « GitHub se, har 5 min »)
+# Every 5 minutes: the login page and /api/health (which counts documents, so
+# the database must answer). Three tries 20 s apart, so one cold start is not
+# an outage. A red run = FidClic is down, and GitHub e-mails the account that
+# last changed this schedule (fidclic37-lang → fidclic37@gmail.com) when its
+# Settings › Notifications › Actions says « failed workflows only », by e-mail.
+# GitHub may start a scheduled run a few minutes late; it never skips the mail.
+name: Uptime
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/uptime_check.py
+          sparse-checkout-cone-mode: false
+      - name: app.fidclic.com answers (page + database)
+        run: python3 scripts/uptime_check.py https://app.fidclic.com
