@@ -4,6 +4,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { onboardingPath } from '../lib/onboarding';
 import { authAPI } from '../lib/api';
 import { OWNER_HOME } from '../lib/modules';
+import { authErrorMessage } from '../lib/authErrors';
 
 /**
  * SocialAuthButtons — "Continuer avec Google" / "Continuer avec Apple",
@@ -108,7 +109,7 @@ export default function SocialAuthButtons({ onError, layout = 'row' }) {
       const session = await oauthLogin(provider, payload);
       routeAfterAuth(navigate, session);
     } catch (err) {
-      onError?.(err?.response?.data?.detail || err?.message || 'Connexion impossible. Réessayez.');
+      onError?.(authErrorMessage(err, 'Connexion impossible. Réessayez.'));
     } finally {
       setBusy(null);
     }

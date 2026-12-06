@@ -4,6 +4,7 @@ import i18n from 'i18next';
 import { authAPI, setAuthToken, viewToken, VIEW_KEY } from '../lib/api';
 import { applyPrefs } from '../lib/prefs';
 import { applyGoogleTranslate } from '../components/GoogleTranslateBridge';
+import { authErrorMessage } from '../lib/authErrors';
 
 /* 2FA at login (Paramètres › Sécurité): an account with the phone app switched
    on gets a challenge instead of a session. The code is asked here, once for
@@ -16,7 +17,7 @@ function TwoFactorPrompt({ onSubmit, onCancel }) {
   const submit = async (e) => {
     e.preventDefault(); setBusy(true); setErr('');
     try { await onSubmit(code.trim()); }
-    catch (x) { setErr(x?.response?.data?.detail || 'Code incorrect.'); setBusy(false); }
+    catch (x) { setErr(authErrorMessage(x, 'Code incorrect.')); setBusy(false); }
   };
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-[#0B1C3F]/40 p-4">
