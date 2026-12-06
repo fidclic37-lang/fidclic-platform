@@ -46,7 +46,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from auth import TokenData
 from features.platform_access import require_admin, require_super
@@ -59,10 +59,10 @@ _UNSET = object()
 DEFAULTS: Dict[str, Any] = {
     "plan_budgets": {"silver": 5.0, "gold": 10.0, "vip": 25.0, "franchise": 25.0},
     "default_budget": 5.0,          # a plan not in the list
-    # The platform's day is a FIXED amount the super admin sets (user,
-    # 2026-12-02: the « active shops × € » mode was easy to inflate with fake
-    # trial shops — removed). 0 = every AI call stopped, the emergency switch.
-    "global_day_eur": 20.0,
+    # No platform day cap any more (user, 2026-12-05, for 100 shops: each shop
+    # has its own day and its month instead). Only 0 is read: the super
+    # admin's « Arrêt d'urgence », every AI call stopped. None = no cap.
+    "global_day_eur": None,
     "usd_eur": 0.92,
     "user_per_min": 30,             # model calls per user per minute
     "request_calls": 12,            # model calls in one HTTP request (a tool loop stops)
@@ -72,7 +72,7 @@ DEFAULTS: Dict[str, Any] = {
     "prices": {},                   # overrides: {model: [in, out, cache_read, cache_write]} $/M
     # pentest 2026-11-02: no handful of shops (free trials…) may eat the platform's day
     "shop_day_share": 0.1,          # (before 2026-11-04; no longer read)
-    "shop_day_eur": 2.0,            # one shop: at most this a day, whatever the platform's cap
+    "shop_day_eur": 15.0,           # one shop: at most this a day (user, 2026-12-05)
     "trial_budget": 5.0,            # a free trial's month, whatever plan it tries
     "per_user_day": {"support": 20},   # a till account cannot burn the shop's month through the support chat
 }
@@ -123,6 +123,10 @@ def init(db):
         db.ai_blocks.create_index([("day", 1)])
     except Exception:
         pass
+    try:
+        migrate_once()
+    except Exception as exc:  # noqa: BLE001 — a start never fails on it; retried next start
+        print(f"ai_meter: shop day migration not finished ({exc})", flush=True)
 
 
 def _now() -> datetime:
@@ -339,6 +343,8 @@ def _tag(limit: float) -> int:
 def _full(key: str, limit: float) -> bool:
     """At its limit: spent it all, or the last call refused no longer fits in
     what is left (small calls stop a hair under the limit — 4,996 € of 5 €)."""
+    if limit == math.inf:
+        return False
     doc = _spend_doc(key, {"eur": 1, "full": 1})
     spent = float(doc.get("eur") or 0)
     need = (doc.get("full") or {}).get(str(_tag(limit)))
@@ -416,15 +422,41 @@ def active_shops() -> int:
 
 
 def global_cap(s: Optional[Dict[str, Any]] = None) -> float:
-    """The platform's fixed day cap. An old stored « cap_mode: auto » and its
-    knobs are simply ignored: only global_day_eur speaks."""
+    """0 when the super admin stopped every AI call (« Arrêt d'urgence »),
+    else no platform cap at all. An old stored positive cap (the 20 €/day of
+    #543) or « cap_mode: auto » is ignored."""
     s = s or settings()
-    return float(s["global_day_eur"])
+    stored = s.get("global_day_eur")
+    return 0.0 if stored is not None and float(stored) <= 0 else math.inf
+
+
+def ai_stopped(s: Optional[Dict[str, Any]] = None) -> bool:
+    return global_cap(s) <= 0
 
 
 def _shop_day_cap() -> float:
-    s = settings()
-    return min(float(s["shop_day_eur"]), global_cap(s))
+    return float(settings()["shop_day_eur"])
+
+
+MIGRATION_KEY = "ai_meter_shop_day_15"
+
+
+def migrate_once() -> None:
+    """Once, at the first start after the deploy (user, 2026-12-05): a stored
+    shop day becomes 15 € and a stored platform cap goes — an emergency stop
+    already on (0 €) stays on. Later changes by the super admin are kept."""
+    if _db is None or _db.platform_settings.find_one({"key": MIGRATION_KEY}, {"_id": 1}):
+        return
+    doc = _db.platform_settings.find_one({"key": "ai_meter"}, {"_id": 0}) or {}
+    if doc:
+        upd: Dict[str, Any] = {"$set": {"shop_day_eur": 15.0}}
+        g = doc.get("global_day_eur")
+        if g is not None and float(g) > 0:
+            upd["$unset"] = {"global_day_eur": ""}
+        _db.platform_settings.update_one({"key": "ai_meter"}, upd)
+    _db.platform_settings.update_one({"key": MIGRATION_KEY}, {"$set": {"key": MIGRATION_KEY, "at": _now(),
+                                                                         "before": {k: doc.get(k) for k in ("shop_day_eur", "global_day_eur")}}},
+                                     upsert=True)
 
 
 def _reserve(tid: Optional[str], est: float) -> Optional[str]:
@@ -447,7 +479,7 @@ def _reserve(tid: Optional[str], est: float) -> Optional[str]:
             _add(key_month(tid), -est)
             _mark_full(key_day(tid), day_cap, est)
             return "shop_day"
-    if not _take(g, est, cap):
+    if not _take(g, est, cap):              # no cap (inf): counted for the page, never refused
         if tid:
             _add(key_month(tid), -est)
             _add(key_day(tid), -est)
@@ -530,8 +562,8 @@ def _alerts_after(tid: Optional[str]) -> None:
     g = _spent(key_day(None))
     cap = global_cap()
     if _full(key_day(None), cap):
-        _alert_once(key_day(None), f"cap_{int(round(cap * 100))}", "ai_global",
-                    f"Plafond IA du jour atteint : {g:.2f} € sur {cap:.2f} €. Toute l'IA est en pause jusqu'à minuit.", None)
+        _alert_once(key_day(None), "cap_0", "ai_global",
+                    f"Arrêt d'urgence de l'IA : toute l'IA est arrêtée (déjà {g:.2f} € aujourd'hui). Relancez-la dans Coûts IA › Limites.", None)
 
 
 # ---------------------------------------------------------------------------
@@ -848,10 +880,10 @@ def _costs(tenants: List[Dict[str, Any]]) -> Dict[str, Any]:
     paused = _full(key_day(None), cap)
     alerts = list(_db.platform_alerts.find({"kind": {"$in": sorted(ALERT_KINDS)}}, {"_id": 0}).sort("at", -1).limit(20))
     return {"summary": {"today_eur": _round(today), "month_eur": _round(sum(f["eur"] for f in feats.values())),
-                        "global_day_eur": cap, "active_shops": active_shops(), "paused": paused,
+                        "ai_stopped": cap <= 0, "active_shops": active_shops(), "paused": paused,
                         "calls_today": calls_today, "blocked_today": blocked_today},
             "by_day": by_day, "by_feature": by_feature, "shops": shops, "alerts": alerts,
-            "settings": {k: s[k] for k in ("plan_budgets", "global_day_eur", "usd_eur", "user_per_min", "request_calls", "input_chars",
+            "settings": {k: s[k] for k in ("plan_budgets", "usd_eur", "user_per_min", "request_calls", "input_chars",
                                            "trial_budget", "shop_day_eur")}}
 
 
@@ -861,6 +893,9 @@ class ShopBudgetIn(BaseModel):
 
 class SettingsIn(BaseModel):
     plan_budgets: Optional[Dict[str, float]] = None
+    ai_stopped: Optional[StrictBool] = None     # « Arrêt d'urgence »: every AI call stopped
+    # No platform cap any more (2026-12-05). A page opened before the deploy
+    # still sends it: 0 = the emergency stop, any other number changes nothing.
     global_day_eur: Optional[float] = Field(None, ge=0, le=1000)
     usd_eur: Optional[float] = Field(None, ge=0.5, le=2)
     user_per_min: Optional[int] = Field(None, ge=1, le=600)
@@ -916,7 +951,18 @@ def set_settings(body: SettingsIn, request: Request, token_data: TokenData = Dep
     upd = {k: v for k, v in body.model_dump().items() if v is not None}
     if "plan_budgets" in upd:
         upd["plan_budgets"] = {**settings()["plan_budgets"], **{k: float(x) for k, x in upd["plan_budgets"].items()}}
-    if upd:
-        _db.platform_settings.update_one({"key": "ai_meter"}, {"$set": {"key": "ai_meter", **upd}}, upsert=True)
+    legacy = upd.pop("global_day_eur", None)
+    stop = upd.pop("ai_stopped", None)
+    if stop is None and legacy is not None and legacy <= 0:
+        stop = True
+    change: Dict[str, Any] = {"$set": {"key": "ai_meter", **upd}}
+    if stop is True:
+        change["$set"]["global_day_eur"] = 0.0
+    elif stop is False:
+        change["$unset"] = {"global_day_eur": ""}
+    if upd or stop is not None:
+        _db.platform_settings.update_one({"key": "ai_meter"}, change, upsert=True)
+    if stop is not None:
+        upd["ai_stopped"] = stop
     _audit("ai_meter.settings", token_data, request, None, upd)
     return {"ok": True, "settings": settings()}

@@ -88,7 +88,7 @@ def main():
     db.tenants.update_one({"id": "s1"}, {"$set": {"ai_budget_eur": 0.0}})
     check("a shop budget set to 0 counts on the next call", one_call("z") is None)
     db.tenants.update_one({"id": "s1"}, {"$unset": {"ai_budget_eur": ""}})
-    check("outside a call, settings() reads the database", AM.settings()["global_day_eur"] == 20.0
+    check("outside a call, settings() reads the database", AM.settings()["shop_day_eur"] == 15.0
           and (db.platform_settings.update_one({"key": "ai_meter"}, {"$set": {"usd_eur": 0.5}}, upsert=True) and AM.settings()["usd_eur"] == 0.5))
 
     print("Une erreur dans l'appel ne laisse rien derrière")

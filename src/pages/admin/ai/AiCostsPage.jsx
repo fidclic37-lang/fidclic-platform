@@ -18,7 +18,7 @@ const FEATURES = {
 const PLANS = { silver: 'Starter', gold: 'Pro', vip: 'Pro AI', franchise: 'Franchise' };
 const STATE = {
   ok: ['OK', '#047857', '#ECFDF5'], near: ['80 %', '#B45309', '#FFFBEB'], budget: ['Limite atteinte', '#B91C1C', '#FEF2F2'],
-  spike: ['Pic — en pause', '#B91C1C', '#FEF2F2'], global: ['Pause globale', '#B91C1C', '#FEF2F2'],
+  spike: ['Pic — en pause', '#B91C1C', '#FEF2F2'], global: ['Arrêt d’urgence', '#B91C1C', '#FEF2F2'],
   shop_day: ['Plafond du jour', '#B45309', '#FFFBEB'],
 };
 const euro = (v, d = 2) => (v == null ? '—' : `${Number(v).toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d })} €`);
@@ -72,7 +72,7 @@ function Settings({ s, onSave, canEdit }) {
     </label>
   );
   const save = () => onSave({
-    global_day_eur: Number(f.global_day_eur), usd_eur: Number(f.usd_eur), user_per_min: Number(f.user_per_min),
+    usd_eur: Number(f.usd_eur), user_per_min: Number(f.user_per_min),
     request_calls: Number(f.request_calls), trial_budget: Number(f.trial_budget),
     shop_day_eur: Number(f.shop_day_eur),
     plan_budgets: Object.fromEntries(Object.entries(f.plan_budgets).map(([k, x]) => [k, Number(x)])),
@@ -89,8 +89,7 @@ function Settings({ s, onSave, canEdit }) {
                    disabled={!canEdit} className="mt-1 block w-24 rounded-md border border-[#DCE3EE] px-2 py-1 text-[13px] disabled:bg-[#F7F9FD]" data-testid={`cost-plan-${k}`} />
           </label>
         ))}
-        {num('global_day_eur', 'Plafond plateforme (€/jour, 0 = tout arrêter)', '0.5')}
-        {num('shop_day_eur', 'Un commerce par jour (€)', '0.5')}
+        {num('shop_day_eur', 'Un commerce par jour (€, au plus)', '0.5')}
         {num('usd_eur', '1 $ = … €', '0.01')}
         {num('user_per_min', 'Appels par personne et par minute')}
         {num('request_calls', 'Appels par requête')}
@@ -126,6 +125,16 @@ export default function AiCostsPage() {
   const saveSettings = async (body) => {
     try { await adminAPI.aiCostsSettings(body); say('Limites enregistrées.'); load(); } catch (e) { say('Valeurs refusées : vérifiez les limites.'); }
   };
+  // « Arrêt d'urgence » (2026-12-05: no platform day cap any more): every AI
+  // call stops at once, until the super admin starts them again.
+  const setStopped = async (stop) => {
+    if (stop && !window.confirm("Arrêter toute l'IA pour tous les commerces, tout de suite ? Elle reste arrêtée jusqu'à ce que vous la relanciez.")) return;
+    try {
+      await adminAPI.aiCostsSettings({ ai_stopped: stop });
+      say(stop ? "Toute l'IA est arrêtée." : "L'IA est relancée.");
+      load();
+    } catch (e) { say("Le changement n'a pas pu être fait."); }
+  };
 
   if (!d) return <Loading />;
   if (d.error) return <p className="text-[14px] text-[#B91C1C]">Les coûts IA n&apos;ont pas pu être chargés.</p>;
@@ -139,13 +148,23 @@ export default function AiCostsPage() {
       <p className="mb-3 text-[15px] text-[#475569]">Chaque appel à un modèle : la boutique, la fonction, les tokens et ce qu&apos;il a coûté. Jours et mois à l&apos;heure de Paris.</p>
       <AiTabs />
 
-      {s.paused && (
-        <p className="mb-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 text-[13.5px] font-semibold text-[#B91C1C]" data-testid="cost-paused">
-          Plafond du jour atteint : toute l&apos;IA est en pause jusqu&apos;à minuit. Relevez le plafond ci-dessous pour la relancer.
-        </p>
+      {s.ai_stopped ? (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5" data-testid="cost-paused">
+          <p className="text-[13.5px] font-semibold text-[#B91C1C]">Arrêt d&apos;urgence : toute l&apos;IA est arrêtée pour tous les commerces. Ils reçoivent les réponses simples (modèles).</p>
+          {d.can_edit && (
+            <button type="button" onClick={() => setStopped(false)} data-testid="cost-restart"
+                    className="rounded-lg bg-[#15803D] px-3.5 py-2 text-[13px] font-semibold text-white">Relancer l&apos;IA</button>
+          )}
+        </div>
+      ) : d.can_edit && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EDF1F7] bg-white px-4 py-2.5">
+          <p className="text-[13px] text-[#475569]">Pas de plafond plateforme : chaque commerce a son budget du mois et au plus {euro(d.settings.shop_day_eur, 0)} par jour.</p>
+          <button type="button" onClick={() => setStopped(true)} data-testid="cost-stop"
+                  className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2 text-[13px] font-semibold text-[#B91C1C]">Arrêt d&apos;urgence</button>
+        </div>
       )}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Card label="Aujourd'hui" value={euro(s.today_eur)} sub={`plafond ${euro(s.global_day_eur, 0)}${s.active_shops != null ? ` · ${s.active_shops} commerce${s.active_shops > 1 ? 's' : ''} actif${s.active_shops > 1 ? 's' : ''}` : ''}`} testid="cost-today" tone={s.paused ? '#B91C1C' : '#0B1C3F'} />
+        <Card label="Aujourd'hui" value={euro(s.today_eur)} sub={`${s.ai_stopped ? 'IA arrêtée' : 'pas de plafond plateforme'}${s.active_shops != null ? ` · ${s.active_shops} commerce${s.active_shops > 1 ? 's' : ''} actif${s.active_shops > 1 ? 's' : ''}` : ''}`} testid="cost-today" tone={s.ai_stopped ? '#B91C1C' : '#0B1C3F'} />
         <Card label="Ce mois-ci" value={euro(s.month_eur)} testid="cost-month" />
         <Card label="Appels aujourd'hui" value={s.calls_today.toLocaleString('fr-FR')} testid="cost-calls" />
         <Card label="Refusés aujourd'hui" value={s.blocked_today.toLocaleString('fr-FR')} sub="limite, vitesse, taille" testid="cost-blocked" tone={s.blocked_today ? '#B45309' : '#0B1C3F'} />

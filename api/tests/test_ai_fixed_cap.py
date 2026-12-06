@@ -1,14 +1,15 @@
 """
-The platform's daily AI cap is a FIXED amount the super admin sets (user,
-2026-12-02: the « active shops × 2 € » mode was easy to inflate with fake
-trials — removed). Default 20 €/day, 0 = every call stopped, applied on the
-very next call. The cap, the plan budgets and one shop's own limit are the
+The platform's daily AI cap: the « active shops × 2 € » mode went on
+2026-12-02 (fake trials inflated it), the fixed 20 €/day on 2026-12-05 (each
+shop has its own 15 € day and its month). Left: « Arrêt d'urgence », every
+call stopped, applied on the very next call. The cap, the plan budgets and one shop's own limit are the
 super admin's alone: a team member with « FidClic AI › Modifier » may still
 READ the page, but no longer change what the platform may spend.
 
 Run: cd api && python3 tests/test_ai_fixed_cap.py
 """
 import asyncio
+import math
 import contextlib
 import datetime as dt
 import io
@@ -73,46 +74,46 @@ def main():
             db.platform_settings.insert_one({"key": "ai_meter", **settings})
         AM._ACTIVE.clear()
 
-    print("Le plafond est fixe : les commerces ne le bougent plus")
+    print("Plus de plafond plateforme (2026-12-05) : ni fixe, ni « auto »")
     reset()
     db.tenants.delete_many({})
     db.tenants.insert_many([{"id": f"a{i}", "name": f"A{i}", "plan": "gold", "subscription_status": "active",
                              "is_active": True, "created_at": clock[0]} for i in range(50)])
     AM._ACTIVE.clear()
-    check("50 commerces actifs : le plafond reste 20 € (défaut)", AM.global_cap() == 20.0, AM.global_cap())
+    check("50 commerces actifs : pas de plafond plateforme", AM.global_cap() == math.inf, AM.global_cap())
     reset(cap_mode="auto", per_shop_eur=4.0, cap_min_eur=30.0, cap_max_eur=300.0)
-    check("un vieux réglage « auto » stocké ne compte plus : 20 €", AM.global_cap() == 20.0, AM.global_cap())
+    check("un vieux réglage « auto » stocké ne compte pas", AM.global_cap() == math.inf, AM.global_cap())
     reset(cap_mode="auto", per_shop_eur=4.0, global_day_eur=35.0)
-    check("…seul global_day_eur parle (35 €)", AM.global_cap() == 35.0, AM.global_cap())
+    check("…ni un vieux plafond fixe (35 €)", AM.global_cap() == math.inf, AM.global_cap())
 
-    print("\nLe super admin le change, appliqué au prochain appel")
+    print("\nL'arrêt d'urgence, appliqué au prochain appel")
     reset()
-    r = http("PUT", "/api/admin/ai/costs/settings", BOSS, json={"global_day_eur": 40})
-    check("le super admin passe à 40 €", r.status_code == 200, r.text)
-    check("…appliqué tout de suite", AM.global_cap() == 40.0, AM.global_cap())
-    check("…audité", db.audit_logs.find_one({"action": "ai_meter.settings", "meta.global_day_eur": 40}))
-    r = http("PUT", "/api/admin/ai/costs/settings", BOSS, json={"global_day_eur": 0})
-    check("0 € = l'arrêt d'urgence existe toujours", r.status_code == 200 and AM.global_cap() == 0.0)
+    r = http("PUT", "/api/admin/ai/costs/settings", BOSS, json={"ai_stopped": True})
+    check("le super admin arrête toute l'IA", r.status_code == 200, r.text)
+    check("…appliqué tout de suite", AM.global_cap() == 0.0, AM.global_cap())
+    check("…audité", db.audit_logs.find_one({"action": "ai_meter.settings", "meta.ai_stopped": True}))
+    r = http("PUT", "/api/admin/ai/costs/settings", BOSS, json={"ai_stopped": False})
+    check("…et la relance", r.status_code == 200 and AM.global_cap() == math.inf)
     r = http("PUT", "/api/admin/ai/costs/settings", BOSS,
-             json={"global_day_eur": 20, "cap_mode": "auto", "per_shop_eur": 9, "cap_min_eur": 1, "cap_max_eur": 999})
+             json={"shop_day_eur": 15, "cap_mode": "auto", "per_shop_eur": 9, "cap_min_eur": 1, "cap_max_eur": 999})
     s = r.json().get("settings") or {}
     check("un vieux client qui envoie les champs « auto » ne casse rien (ignorés)",
-          r.status_code == 200 and AM.global_cap() == 20.0
+          r.status_code == 200 and AM.global_cap() == math.inf
           and not any(k in s for k in ("cap_mode", "per_shop_eur", "cap_min_eur", "cap_max_eur")), s)
 
     print("\nLa page")
     r = http("GET", "/api/admin/ai/costs", BOSS)
     d = r.json()
-    check("la page donne le plafond fixe et compte encore les commerces actifs",
-          r.status_code == 200 and d["summary"]["global_day_eur"] == 20.0 and d["summary"]["active_shops"] == 50, d.get("summary"))
-    check("…et ses réglages n'ont plus les boutons « auto »",
-          "global_day_eur" in d["settings"] and not any(k in d["settings"] for k in ("cap_mode", "per_shop_eur", "cap_min_eur", "cap_max_eur")),
+    check("la page dit si l'IA est arrêtée et compte encore les commerces actifs",
+          r.status_code == 200 and d["summary"]["ai_stopped"] is False and d["summary"]["active_shops"] == 50, d.get("summary"))
+    check("…et ses réglages n'ont plus de plafond plateforme ni de boutons « auto »",
+          "global_day_eur" not in d["settings"] and not any(k in d["settings"] for k in ("cap_mode", "per_shop_eur", "cap_min_eur", "cap_max_eur")),
           d["settings"])
 
     print("\nRéservé au Super Admin (l'équipe lit, ne règle plus)")
-    r = http("PUT", "/api/admin/ai/costs/settings", EDIT, json={"global_day_eur": 500})
-    check("« FidClic AI › Modifier » ne suffit plus pour le plafond", r.status_code == 403 and "Super Admin" in r.text, r.text)
-    check("…et rien n'a bougé", AM.global_cap() == 20.0)
+    r = http("PUT", "/api/admin/ai/costs/settings", EDIT, json={"ai_stopped": True})
+    check("« FidClic AI › Modifier » ne suffit pas pour l'arrêt d'urgence", r.status_code == 403 and "Super Admin" in r.text, r.text)
+    check("…et rien n'a bougé", AM.global_cap() == math.inf)
     r = http("PUT", "/api/admin/ai/costs/shops/a1", EDIT, json={"budget_eur": 900})
     check("…ni pour le budget d'un commerce", r.status_code == 403, r.text)
     check("…et pas de trace d'audit pour un refus", not db.audit_logs.find_one({"meta.budget_eur": 900}))
@@ -121,8 +122,8 @@ def main():
     check("…et la page lui dit qu'il ne règle pas (can_edit)", r.json().get("can_edit") is False)
     check("le super admin, lui, règle (can_edit)", http("GET", "/api/admin/ai/costs", BOSS).json().get("can_edit") is True)
     check("le lecteur aussi", http("GET", "/api/admin/ai/costs", READER).status_code == 200)
-    check("le lecteur ne règle rien", http("PUT", "/api/admin/ai/costs/settings", READER, json={"global_day_eur": 5}).status_code == 403)
-    check("sans login : refusé", http("PUT", "/api/admin/ai/costs/settings", json={"global_day_eur": 5}).status_code in (401, 403))
+    check("le lecteur ne règle rien", http("PUT", "/api/admin/ai/costs/settings", READER, json={"ai_stopped": True}).status_code == 403)
+    check("sans login : refusé", http("PUT", "/api/admin/ai/costs/settings", json={"ai_stopped": True}).status_code in (401, 403))
     r = http("POST", "/api/admin/ai/costs/shops/a1/release", EDIT)
     check("relancer un commerce bloqué (spike) reste un geste d'équipe", r.status_code == 200, r.text)
 
