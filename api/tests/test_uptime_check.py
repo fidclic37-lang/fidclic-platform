@@ -92,6 +92,60 @@ for name, script in cases.items():
 code, out, calls = run({"/api/health": [U.Timeout("timed out")], "/login": [OK_PAGE]}, tries=3)
 check("3 tries before saying down", sum("/api/health" in c for c in calls) == 3, calls)
 
+print("Un e-mail par panne, puis un rappel par heure (user, 2026-12-06)")
+import tempfile  # noqa: E402
+
+DOWN = {"/api/health": [U.Timeout("timed out")], "/login": [OK_PAGE]}
+UP = {"/api/health": [OK_HEALTH], "/login": [OK_PAGE]}
+
+
+def at(script, state, minute):
+    fetch, _ = fake({k: list(v) for k, v in script.items()})
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = U.main(base="https://app.example", fetch=fetch, tries=1, wait=0, state=state, now=lambda: 1_000_000 + minute * 60)
+    return code, out.getvalue()
+
+
+d = tempfile.mkdtemp()
+st = os.path.join(d, "state.json")
+code, out = at(UP, st, 0)
+check("up, nothing known before → exit 0", code == 0, out)
+code, out = at(DOWN, st, 5)
+check("first check down → red run (the e-mail)", code == 1 and "::error" in out, out)
+code, out = at(DOWN, st, 10)
+check("still down 5 min later → no second e-mail (green run)", code == 0 and "::error" not in out, out)
+check("…but the log says it is still down, since when", "STILL DOWN" in out and "5 min" in out, out)
+check("…and the warning is visible in Actions", "::warning" in out, out)
+code, out = at(DOWN, st, 60)
+check("55 min after the e-mail: still no e-mail", code == 0, out)
+code, out = at(DOWN, st, 65)
+check("1 h after the e-mail and still down → reminder e-mail (red)", code == 1 and "::error" in out and "60 min" in out, out)
+code, out = at(DOWN, st, 70)
+check("…and quiet again after the reminder", code == 0, out)
+code, out = at(UP, st, 75)
+check("back up → green, says how long it was down", code == 0 and "BACK UP" in out and "70 min" in out, out)
+code, out = at(DOWN, st, 80)
+check("a new outage later → a new e-mail at once", code == 1, out)
+
+for name, content in (("no state file (cache lost)", None), ("broken state file", "{oops"), ("state not a dict", "[1, 2]")):
+    p = os.path.join(d, name.replace(" ", "_") + ".json")
+    if content is not None:
+        open(p, "w").write(content)
+    code, out = at(DOWN, p, 0)
+    check(f"{name} + down → e-mail (never silent)", code == 1, out)
+p = os.path.join(d, "future.json")
+open(p, "w").write(json.dumps({"down_since": 1_000_000 + 99_999_999, "last_alert": 1_000_000 + 99_999_999}))
+code, out = at(DOWN, p, 0)
+check("a state from the future (tampered cache) cannot mute the e-mail", code == 1, out)
+open(p, "w").write(json.dumps({"down_since": "x", "last_alert": True}))
+code, out = at(DOWN, p, 0)
+check("…nor one with wrong types", code == 1, out)
+code, out = at(DOWN, os.path.join(d, "no_such_dir", "s.json"), 0)
+check("state cannot be written → still the e-mail, no crash", code == 1, out)
+code, out, _ = run(DOWN)
+check("no state given (run by hand) → red every time", code == 1)
+
 print("Adresse")
 check("default address: app.fidclic.com", U.DEFAULT_BASE == "https://app.fidclic.com")
 check("a trailing slash is fine", U.join("https://app.example/", "/api/health") == "https://app.example/api/health")
@@ -105,6 +159,10 @@ check("…can be run by hand", "workflow_dispatch" in wf)
 check("…runs this script", "scripts/uptime_check.py" in wf)
 check("…uses no secret and writes nothing", "secrets." not in wf and "permissions:\n  contents: read" in wf)
 check("…never two runs at once", "concurrency:" in wf)
+check("…remembers the last state (restore, then save even when red)",
+      "actions/cache/restore@v4" in wf and "actions/cache/save@v4" in wf and "if: always()" in wf, wf)
+check("…passes the state file to the script", "--state" in wf, wf)
+check("…a cache hiccup never turns a run red", wf.count("continue-on-error: true") == 2, wf)
 
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

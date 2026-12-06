@@ -4,6 +4,9 @@
 # an outage. A red run = FidClic is down, and GitHub e-mails the account that
 # last changed this schedule (fidclic37-lang → fidclic37@gmail.com) when its
 # Settings › Notifications › Actions says « failed workflows only », by e-mail.
+# One e-mail per outage, then one reminder an hour while it stays down
+# (user, 2026-12-06): the last result is kept in the Actions cache. A lost
+# cache only means one e-mail more, never one less.
 # GitHub may start a scheduled run a few minutes late; it never skips the mail.
 name: Uptime
 
@@ -28,5 +31,19 @@ jobs:
         with:
           sparse-checkout: scripts/uptime_check.py
           sparse-checkout-cone-mode: false
+      - name: last result
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: .uptime/state.json
+          key: uptime-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: uptime-state-
       - name: app.fidclic.com answers (page + database)
-        run: python3 scripts/uptime_check.py https://app.fidclic.com
+        run: python3 scripts/uptime_check.py https://app.fidclic.com --state .uptime/state.json
+      - name: remember this result
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .uptime/state.json
+          key: uptime-state-${{ github.run_id }}-${{ github.run_attempt }}
