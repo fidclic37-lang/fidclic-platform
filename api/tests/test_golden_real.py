@@ -97,10 +97,26 @@ def main():
     secrets_ += ["mohanedidris70", "rt", "c-real-1", "v-real-1"]
 
     print("\n1. The snapshot keeps the figures and nothing that names a person")
+    import re
+
+    def leaks_in(sn):
+        # the pseudonyms (prefix + 14 hex, random key) are taken out first: a
+        # « 37000 » inside one is chance, not the postal code
+        raw_ = re.sub(r"\b[abckrv][0-9a-f]{14}\b", "#", json.dumps(sn, default=str, ensure_ascii=False))
+        return [s for s in set(secrets_) if s in raw_ and s not in ("rt",)]
+
     snap = GR.snapshot("rt", night)
     raw = json.dumps(snap, default=str, ensure_ascii=False)
-    leaks = [s for s in set(secrets_) if s in raw and s not in ("rt",)]
-    check("no name, phone, e-mail, birth date, postal code, staff e-mail or id of the shop", not leaks)
+    leaks = leaks_in(snap)
+    check("no name, phone, e-mail, birth date, postal code, staff e-mail or id of the shop" + (f" (found: {leaks})" if leaks else ""), not leaks)
+    # CI flake 2026-12-06 (#549): the pseudonyms are random hex, and about one
+    # run in 300 one of them holds « 37000 » (the postal code). Key 618 does.
+    import hashlib
+    unlucky = GR.snapshot("rt", night, key=hashlib.sha256(b"618").digest())
+    check("…a pseudonym that happens to hold « 37000 » is not a leak" + (f" (found: {leaks_in(unlucky)})" if leaks_in(unlucky) else ""), not leaks_in(unlucky))
+    planted = json.loads(json.dumps(unlucky, default=str))
+    planted["customers"][0]["postal_code"] = "37000"
+    check("…but a real postal code left in a row is still caught", "37000" in leaks_in(planted))
     check("not even the shop's own id", '"rt"' not in raw)
     check("every visit of the last 400 days, the same euros",
           len(snap["visits"]) == 300 and round(sum(v["amount_paid"] for v in snap["visits"]), 2)
