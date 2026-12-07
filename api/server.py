@@ -2127,29 +2127,26 @@ def warm():
 
 
 # Health check endpoint for debugging
+_HEALTH_NO_CACHE = {"Cache-Control": "no-store"}
+
+
 @app.get("/api/health")
 def health_check():
+    # Public, read every 5 minutes by the uptime check (.github/workflows/
+    # uptime.yml). One « ping »: the same tiny cost with 50 cards or 5 million
+    # (it used to count three whole collections on every call). It says
+    # nothing else: once it listed every user's e-mail, then counts of users /
+    # shops / cards (business figures), and when the database was down the
+    # driver's text, which named the cluster host. The reason goes to the
+    # server log only. Never cached: a stale « ok » must not hide an outage.
     try:
-        user_count = db.users.count_documents({})
-        tenant_count = db.tenants.count_documents({})
-        customer_count = db.customers.count_documents({})
-        # NOTE: this endpoint is public and unauthenticated. It used to return
-        # every user's email + role — 54 addresses handed to anyone who typed
-        # the URL. Counts are enough to answer "is the database reachable";
-        # the identities are personal data (RGPD art. 32). Use the
-        # authenticated /api/admin/tenants endpoints to inspect accounts.
-        return {
-            "status": "ok",
-            "mongodb_uri_set": bool(MONGODB_URI),
-            "seed_error": _seed_error,
-            "counts": {
-                "users": user_count,
-                "tenants": tenant_count,
-                "customers": customer_count
-            },
-        }
+        db.command("ping")
     except Exception as e:
-        return {"status": "error", "detail": str(e), "mongodb_uri_set": bool(MONGODB_URI)}
+        import logging
+        logging.getLogger("fidclic.db").warning("health: database unreachable: %s: %s", type(e).__name__, str(e)[:300])
+        return _JSONResponse(status_code=503, content={"status": "error", "code": "db_unavailable"},
+                             headers={"Retry-After": "30", **_HEALTH_NO_CACHE})
+    return _JSONResponse(content={"status": "ok"}, headers=_HEALTH_NO_CACHE)
 
 # ═══════════════════════════════════════════════════════════════════════
 # SUPPORT INBOX — businesses send queries from inside the dashboard
