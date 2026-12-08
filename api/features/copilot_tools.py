@@ -376,6 +376,122 @@ def t_clients_segment(c: Ctx, args: Dict[str, Any]):
             {"label": f"Clients ({label.lower()})", "to": f"/dashboard/customers?segment={seg}" if seg else "/dashboard/customers"})
 
 
+def _has_period(args: Dict[str, Any]) -> bool:
+    return any(str(args.get(k) or "").strip() for k in ("periode", "du", "au"))
+
+
+def _signed_up_in(people: List[Dict[str, Any]], per: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [p for p in people if (j := _aware(p.get("created_at"))) and per["start"] <= j <= per["end"]]
+
+
+def t_sources(c: Ctx, args: Dict[str, Any]):
+    """Where the clients came from, counted like the Clients page's « Sources »
+    (services/sources): a deleted client is in no count."""
+    from services import sources as SRC
+    people = _people(c.scope)
+    per = _period(args, c.now) if _has_period(args) else None
+    if per:
+        people = _signed_up_in(people, per)
+    counts: Dict[str, int] = {}
+    for p in people:
+        k = SRC.key_of(p)
+        counts[k] = counts.get(k, 0) + 1
+    total = len(people)
+    rows = [{"source": s["label"], "clients": s["count"], "part_pct": round(s["count"] * 100 / total) if total else 0}
+            for s in SRC.ordered(counts)]
+    label = per["label"] if per else "depuis le début"
+    return ({"periode": label, **(_iso_range(per) if per else {}), "total": total, "sources": rows},
+            {"label": f"Sources des clients ({label})", "to": "/dashboard/customers"})
+
+
+TOP_CRITERIA = ("visites", "depense", "points")
+
+
+def _count_arg(args: Dict[str, Any], default: int) -> int:
+    v = args.get("nombre")
+    try:
+        n = int(v) if v not in (None, "") else default
+    except (TypeError, ValueError):
+        raise ToolError("« nombre » doit être un nombre.")
+    return max(1, min(LIST_MAX, n))
+
+
+def _ties_left_out(ranked: List[Any], k: int, value: Callable[[Any], Any]) -> Dict[str, int]:
+    """{ex_aequo_hors_liste: n} when n clients past the list have the last one's
+    value — a « top 5 » cut through a tie must say so, not pick five at random."""
+    if len(ranked) <= k or k < 1:
+        return {}
+    last = value(ranked[k - 1])
+    n = sum(1 for p in ranked[k:] if value(p) == last)
+    return {"ex_aequo_hors_liste": n} if n else {}
+
+
+def t_clients_top(c: Ctx, args: Dict[str, Any]):
+    """The best clients, ranked. All time: the Clients page's own sorts, on its
+    own list. Over a period: what each client did then, read from the visits
+    (clients_page._period_sales, the page's « Ventes du … au … »)."""
+    from features import clients_page as CP
+    crit = _fold(args.get("critere") or "visites").replace(" ", "_")
+    crit = {"visite": "visites", "depenses": "depense", "ca": "depense", "point": "points"}.get(crit, crit)
+    if crit not in TOP_CRITERIA:
+        raise ToolError("Critère inconnu. Critères : " + ", ".join(TOP_CRITERIA))
+    k = _count_arg(args, 5)
+    people = _people(c.scope)
+    if _has_period(args):
+        if crit == "points":
+            raise ToolError("Les points sont le solde de la carte, pas ce qui s'est passé sur une période : "
+                            "sans « periode », ou critère visites / depense.")
+        per = _period(args, c.now)
+        sales = CP._period_sales(c.tid, c.scope, (per["start"], per["end"]))
+        came = [p for p in people if p["id"] in sales]
+        if crit == "visites":
+            came.sort(key=lambda p: (-sales[p["id"]]["visits"], -sales[p["id"]]["spent"], _fold(p.get("name"))))
+        else:
+            came.sort(key=lambda p: (-sales[p["id"]]["spent"], -sales[p["id"]]["visits"], _fold(p.get("name"))))
+        rows = [{"rang": i + 1, "id": p["id"], "nom": p.get("name") or "", "visites": sales[p["id"]]["visits"],
+                 "depense_eur": sales[p["id"]]["spent"], "derniere_visite": _day(sales[p["id"]]["last"])}
+                for i, p in enumerate(came[:k])]
+        metric = "visits" if crit == "visites" else "spent"
+        ties = _ties_left_out(came, k, lambda p: sales[p["id"]][metric])
+        return ({"critere": crit, "periode": per["label"], **_iso_range(per), "clients_venus": len(came), "clients": rows,
+                 **ties},
+                {"label": f"Meilleurs clients ({per['label']})", "to": "/dashboard/customers"})
+    key = {"visites": CP.SORTS["visits"][0], "depense": CP.SORTS["spend"][0],
+           "points": lambda p: int(p.get("points") or 0)}[crit]
+    ranked = sorted(people, key=key, reverse=True)
+    rows = [{"rang": i + 1, "id": p["id"], "nom": p.get("name") or "", "visites": int(p.get("visits") or 0),
+             "depense_totale_eur": _money(p.get("total_amount_paid")), "points": int(p.get("points") or 0),
+             "derniere_visite": _day(p.get("last_visit_date"))}
+            for i, p in enumerate(ranked[:k])]
+    sort = {"visites": "visits", "depense": "spend"}.get(crit)
+    return ({"critere": crit, "periode": "depuis le début", "clients": rows, **_ties_left_out(ranked, k, key)},
+            {"label": "Meilleurs clients", "to": f"/dashboard/customers?sort={sort}" if sort else "/dashboard/customers"})
+
+
+WALLET_KEYS = {"apple": "apple_wallet", "google": "google_wallet", "samsung": "samsung_wallet",
+               "removed": "retiree", "downloaded_not_registered": "telechargee_jamais_installee",
+               "never_added": "jamais_ajoutee"}
+
+
+def t_cartes_wallet(c: Ctx, args: Dict[str, Any]):
+    """Where each client's card is — the till's own answer (wallet_passes.link_state),
+    each client once, the registrations and Google objects read once."""
+    from features import wallet_passes as WP
+    people = list(_db.customers.find({**S.customer_filter(c.scope), "deleted_at": None}, dict(WP.LINK_FIELDS)))
+    serials = [p["barcode_id"] for p in people if p.get("barcode_id")]
+    registered = {r.get("serial") for r in _db.pass_registrations.find({"serial": {"$in": serials}}, {"_id": 0, "serial": 1})}
+    gobjs = {g.get("serial"): g for g in _db.google_wallet_objects.find({"serial": {"$in": serials}},
+                                                                       {"_id": 0, "serial": 1, "created_at": 1})}
+    out = {v: 0 for v in WALLET_KEYS.values()}
+    for p in people:
+        s = WP.link_state(p, registered=registered, google_objs=gobjs)
+        out[WALLET_KEYS[s["wallet"] if s["linked"] else s["reason"]]] += 1
+    return ({"total_clients": len(people), "cartes": out,
+             "lecture": "apple_wallet = sur un iPhone, mises à jour automatiques ; retiree = retirée du Wallet ; "
+                        "telechargee_jamais_installee = carte Apple téléchargée mais jamais installée sur un iPhone"},
+            {"label": "Cartes Wallet", "to": "/dashboard/customers"})
+
+
 def t_campagnes(c: Ctx, args: Dict[str, Any]):
     from features import campaigns_page as CPG
     from features import temoin as T
@@ -502,6 +618,18 @@ TOOLS: Dict[str, Tool] = {
     "clients_segment": Tool(t_clients_segment, ("customers", "segmentation"), "Clients",
                             "compter et nommer un groupe de clients ; args : « segment » parmi " + ", ".join(SEGMENTS)
                             + " ; « jours » (inactifs depuis N jours, anniversaires dans N jours, nouveaux depuis N jours)"),
+    "clients_top": Tool(t_clients_top, ("customers",), "Clients",
+                        "les meilleurs clients, CLASSÉS (rang 1, 2, 3…) — à utiliser pour « mes meilleurs clients », « top 5 » ; "
+                        "args : « critere » parmi " + ", ".join(TOP_CRITERIA) + " (visites par défaut), « nombre » (5 par défaut, "
+                        f"15 au plus) ; sans période : depuis le début ; avec une période : ce qu'ils ont fait sur ces dates ({_P}) ; "
+                        "« ex_aequo_hors_liste » = autant d'autres clients à égalité avec le dernier de la liste : dis-le"),
+    "sources": Tool(t_sources, ("customers", "analytics"), "Clients",
+                    "d'où viennent les clients : nombre et part de chaque source d'inscription (QR code en magasin, Instagram, "
+                    "Parrainage, chaque employé par son nom, Non renseigné…) ; sans période : tous les clients ; "
+                    f"avec une période : ceux inscrits sur ces dates ({_P})"),
+    "cartes_wallet": Tool(t_cartes_wallet, ("customers",), "Clients",
+                          "où est la carte de chaque client : Apple Wallet (iPhone), Google Wallet, Samsung Wallet, retirée, "
+                          "téléchargée mais jamais installée, jamais ajoutée ; pas d'args"),
     "campagnes": Tool(t_campagnes, ("campaigns",), "Campagnes",
                       f"campagnes envoyées : destinataires, ouverture, gain mesuré avec le groupe témoin ; {_P}"),
     "automatisations": Tool(t_automatisations, ("automations",), "Automatisations",

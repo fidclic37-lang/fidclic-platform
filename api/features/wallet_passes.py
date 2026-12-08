@@ -269,14 +269,22 @@ def wallet_link(customer_id: str) -> Dict[str, Any]:
     return link_state(c)
 
 
-def link_state(c: Dict[str, Any]) -> Dict[str, Any]:
+def link_state(c: Dict[str, Any], registered: Optional[set] = None,
+               google_objs: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """wallet_link for a customer already read. `wallet` names the Wallet the
     till's steps are about (user, 2026-11-11, a client: the steps
-    differ between an iPhone, Google Wallet and Samsung Wallet) — None when never added."""
+    differ between an iPhone, Google Wallet and Samsung Wallet) — None when never added.
+    `registered` (serials on an iPhone) and `google_objs` (serial → Google
+    object), when given, are read once for many cards instead of per card."""
     serial = c.get("barcode_id")
-    if serial and _db.pass_registrations.find_one({"serial": serial}, {"_id": 1}):
+    on_iphone = (serial in registered) if registered is not None else \
+        bool(serial and _db.pass_registrations.find_one({"serial": serial}, {"_id": 1}))
+    if serial and on_iphone:
         return {"linked": True, "where": "apple", "reason": None, "wallet": "apple"}
-    obj = _db.google_wallet_objects.find_one({"serial": serial}, {"_id": 0, "created_at": 1}) if serial else None
+    if google_objs is not None:
+        obj = google_objs.get(serial) if serial else None
+    else:
+        obj = _db.google_wallet_objects.find_one({"serial": serial}, {"_id": 0, "created_at": 1}) if serial else None
     if google_saved(c, obj):
         return {"linked": True, "where": "google", "reason": None, "wallet": "google"}
     from features import samsung_wallet as _SW            # Samsung said ADDED, no DELETED since
