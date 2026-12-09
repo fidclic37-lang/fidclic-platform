@@ -177,6 +177,9 @@ def _aware(value: Any) -> Optional[datetime]:
 
 
 Msg = Tuple[datetime, str, bool, Dict[str, Any], datetime]   # sent at, box, measured, what, window end
+# up to this many clients, _messages reads only their messages (an index on
+# tenant_id + customer_id); past it, the shop's — as before
+CLIENTS_ONE_BY_ONE = 500
 
 
 def _messages(tid: str, ids: set, since: datetime, until: datetime) -> Dict[str, List[Msg]]:
@@ -186,6 +189,12 @@ def _messages(tid: str, ids: set, since: datetime, until: datetime) -> Dict[str,
     when its window ends (services/measure_window)."""
     out: Dict[str, List[Msg]] = defaultdict(list)
     rng = {"$gte": since, "$lte": until}
+    # A few clients (today's visits on Analyses): read only theirs. A new
+    # message's window can be 90 days, so the shop-wide read was every message
+    # of three months to keep a few (39 422 rows for 230 clients, 2026-12-09).
+    # Many clients: the shop-wide read — one long $in is no faster.
+    few = sorted(ids) if len(ids) <= CLIENTS_ONE_BY_ONE else None
+    mine = {"customer_id": {"$in": few}} if few else {}
 
     def add(cid, at, src, measured=False, ref=None, end=None):
         t = _aware(at)
@@ -197,7 +206,7 @@ def _messages(tid: str, ids: set, since: datetime, until: datetime) -> Dict[str,
             out[cid].append((t, src, bool(measured), {**(ref or {}), "sent_at": t}, end))
 
     try:
-        notes = list(_db.push_notifications.find({"tenant_id": tid, "sent_at": rng},
+        notes = list(_db.push_notifications.find({"tenant_id": tid, **mine, "sent_at": rng},
                                                  {"_id": 0, "customer_id": 1, "type": 1, "sent_at": 1,
                                                   "campaign_id": 1, "temoin": 1, "automation_id": 1, "title": 1,
                                                   "scenario": 1, "trigger": 1, "timed": 1, "log_id": 1}))
@@ -237,7 +246,7 @@ def _messages(tid: str, ids: set, since: datetime, until: datetime) -> Dict[str,
              "automation_id": m.get("automation_id"), "title": m.get("title")}, end)
     try:
         # Push Wallet: automations too — a palier one answers a visit
-        logs = list(_db.push_wallet_log.find({"tenant_id": tid, "sent_at": rng},
+        logs = list(_db.push_wallet_log.find({"tenant_id": tid, **mine, "sent_at": rng},
                                              {"_id": 0, "customer_id": 1, "sent_at": 1, "title": 1,
                                               "scenario_id": 1, "trigger": 1}))
         need = sorted({m.get("scenario_id") for m in logs if m.get("scenario_id") and "trigger" not in m})
@@ -251,11 +260,14 @@ def _messages(tid: str, ids: set, since: datetime, until: datetime) -> Dict[str,
         pass
     try:
         # A campaign also names its recipients — older sends wrote no per-client row.
-        for c in _db.campaigns.find({"tenant_id": tid, "sent_at": rng},
+        named_in = {"recipient_ids": {"$in": few}} if few else {}
+        for c in _db.campaigns.find({"tenant_id": tid, **named_in, "sent_at": rng},
                                     {"_id": 0, "id": 1, "name": 1, "recipient_ids": 1, "sent_at": 1, "holdout_ids": 1,
                                      "kind": 1, "offer": 1, "event": 1, "defi": 1, "visible_until": 1}):
             end = W.campaign_end(c)
-            for cid in c.get("recipient_ids") or []:
+            got = c.get("recipient_ids") or []
+            # (a 2 000-name list, a few of them ours: only those, in the list's order)
+            for cid in ([r for r in got if r in ids] if few else got):
                 add(cid, c.get("sent_at"), "campagnes", bool(c.get("holdout_ids")),
                     {"kind": "campaign", "campaign_id": c.get("id"), "title": c.get("name")}, end)
     except Exception:
