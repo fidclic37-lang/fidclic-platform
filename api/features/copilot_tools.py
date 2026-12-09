@@ -126,7 +126,7 @@ def _period(args: Dict[str, Any], now: datetime) -> Dict[str, Any]:
         return {"label": label, "start": start, "end": end, "prev_whole_end": None,
                 "prev_start": start - span - timedelta(seconds=1), "prev_end": start - timedelta(seconds=1)}
     per = K.period_of(str(args.get("periode") or "30 derniers jours"), now)
-    out = {k: per[k] for k in ("label", "start", "end", "prev_start", "prev_end", "prev_whole_end")}
+    out = {k: per[k] for k in ("label", "start", "end", "prev_start", "prev_end", "prev_whole_start", "prev_whole_end")}
     # A period that stops at a Paris midnight (« le mois dernier », « hier »)
     # ends the millisecond before it: its last day is its own, and a visit at
     # 00:00 on the 1st belongs to the new month (it was counted twice, and
@@ -605,7 +605,7 @@ def t_impact_fidclic(c: Ctx, args: Dict[str, Any]):
     per = _period(args, c.now)
     windows = [(per["start"], per["end"]), (per["prev_start"], per["prev_end"])]
     if per.get("prev_whole_end"):
-        windows.append((per["prev_start"], per["prev_whole_end"]))
+        windows.append((per.get("prev_whole_start") or per["prev_start"], per["prev_whole_end"]))
     tot, prev, *rest = VD.span_many(c.tid, c.scope, windows, c.now)
     imp, pimp = tot.impact(), prev.impact()
     wimp = rest[0].impact() if rest else pimp

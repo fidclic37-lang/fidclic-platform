@@ -101,7 +101,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check("'Produits les plus vendus' = how few products make 80 % of sales (5 of 7 → Latte alone is 71 %, + Croissant)",
           p["kpis"]["top"] == 2)
     check("top_count on its own", K.top_count([10, 5, 3, 1, 1]) == 3 and K.top_count([0, 0]) == 0)
-    check("the daily series spans the period", len(p["stats"]["daily"]) == 31
+    check("the daily series spans the period", len(p["stats"]["daily"]) == 30
           and sum(d["sales"] for d in p["stats"]["daily"]) == 7)
     check("the statistics add up", p["stats"]["sales"] == 7 and p["stats"]["revenue"] == 23.2
           and p["stats"]["sold_products"] == 3)

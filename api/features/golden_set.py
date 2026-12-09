@@ -678,6 +678,10 @@ def _before(visits, args: Dict[str, Any]):
     _s, _e, ps, pe = _window(args)
     if fold(args.get("periode")) in ("aujourd'hui", "cette semaine", "ce mois"):
         pe = pe.astimezone(PARIS).replace(hour=23, minute=59, second=59, microsecond=999999)
+    elif not args.get("du"):
+        ps = ps.astimezone(PARIS)
+        if re.match(r"les \d+", fold(args.get("periode")) or ""):      # whole days, from midnight (2026-12-09)
+            ps = ps.replace(hour=0, minute=0, second=0, microsecond=0)
     return _figs(_between(visits, ps, pe))
 
 

@@ -174,18 +174,21 @@ def period_of(message: str, at: datetime) -> Dict[str, Any]:
     local = at.astimezone(PARIS)
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    def out(label, start, end, prev_start=None, prev_end=None, explicit=True, cut=False):
+    def out(label, start, end, prev_start=None, prev_end=None, explicit=True, cut=False, whole_start=None):
         span = end - start
         prev_end = prev_end or start
         return {"label": label, "start": start.astimezone(timezone.utc), "end": end.astimezone(timezone.utc),
                 "prev_start": (prev_start or (start - span)).astimezone(timezone.utc),
                 "prev_end": prev_end.astimezone(timezone.utc),
+                "prev_whole_start": whole_start,
                 "prev_whole_end": P.last_instant(prev_end.astimezone(PARIS).date()) if cut else None,
                 "explicit": explicit}
 
     def last_days(label, days, explicit=True):
         sp = P.span(days, now=at)               # Paris days, today the last one: Analyses' own window
-        return out(label, sp.start, sp.end, sp.prev_start, sp.prev_end, explicit)
+        day0 = sp.prev_start.astimezone(PARIS).replace(hour=0, minute=0, second=0, microsecond=0)
+        return out(label, sp.start, sp.end, sp.prev_start, sp.prev_end, explicit, cut=True,
+                   whole_start=day0.astimezone(timezone.utc))
 
     if re.search(r"aujourd|\bce jour\b|\btoday\b|\bce matin\b|\bce soir\b", m):
         # today so far, against yesterday at the same hour
@@ -249,7 +252,7 @@ def period_figures(tid: str, per: Dict[str, Any], scope: Optional["S.Scope"] = N
     # the period before, whole: its figures on Analyses. « previous » is cut at
     # the hour of the question when today is in the period (the evolution's).
     end = per.get("prev_whole_end")
-    whole = figs(_visits_between(tid, per["prev_start"], end, scope)) if end else b
+    whole = figs(_visits_between(tid, per.get("prev_whole_start") or per["prev_start"], end, scope)) if end else b
     return {**a, "delta_visits": delta("visits"), "delta_revenue": delta("revenue"), "previous": b, "previous_whole": whole}
 
 
@@ -263,6 +266,8 @@ def same_hour(per: Dict[str, Any]) -> Optional[str]:
     """Until when the period before is compared — None when it is whole."""
     if not per.get("prev_whole_end"):
         return None
+    if per.get("prev_whole_start"):              # « 7 derniers jours »: the cut is at the beginning
+        return per["prev_start"].astimezone(PARIS).strftime("depuis le %d/%m/%Y à %H h %M")
     return per["prev_end"].astimezone(PARIS).strftime("%d/%m/%Y à %H h %M")
 
 
@@ -885,9 +890,12 @@ def growth(shop, recs: List[Dict[str, Any]], horizon: int) -> Dict[str, Any]:
 # Activity
 # ---------------------------------------------------------------------------
 def activity(tid: str, days: int, at: datetime, scope: Optional["S.Scope"] = None) -> Dict[str, Any]:
-    """Four figures, their change, and the bars under them."""
-    now_rows = _visits_between(tid, at - timedelta(days=days), at, scope)
-    prev_rows = _visits_between(tid, at - timedelta(days=2 * days), at - timedelta(days=days), scope)
+    """Four figures, their change, and the bars under them — on the days Analyses
+    reads (features/period: Paris days, today the last one). It counted 168 h
+    back from now: « 171 visites » here, another figure there (2026-12-09)."""
+    sp = P.span(days, now=at)
+    now_rows = _visits_between(tid, sp.start, sp.end, scope)
+    prev_rows = _visits_between(tid, sp.prev_start, sp.prev_end, scope)
 
     def figs(rows):
         rev = sum(_num(v.get("amount_paid")) for v in rows)
@@ -899,16 +907,14 @@ def activity(tid: str, days: int, at: datetime, scope: Optional["S.Scope"] = Non
     delta = lambda k: round((a[k] - b[k]) / b[k] * 100) if b[k] else None
 
     buckets = {7: 7, 30: 10, 90: 13}[days]
-    width = days / buckets
     series = {k: [0.0] * buckets for k in ("visits", "revenue", "active", "basket")}
     groups: List[List[Dict[str, Any]]] = [[] for _ in range(buckets)]
-    start = at - timedelta(days=days)
+    first = P.local(sp.start).date()
     for v in now_rows:
         t = v.get("visit_time")
         if not isinstance(t, datetime):
             continue
-        t = t if t.tzinfo else t.replace(tzinfo=timezone.utc)
-        idx = min(buckets - 1, int((t - start).total_seconds() / 86400 / width))
+        idx = min(buckets - 1, (P.local(t).date() - first).days * buckets // days)
         groups[idx].append(v)
     for i, g in enumerate(groups):
         f = figs(g)
