@@ -38,6 +38,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from auth import require_role, TokenData
+from features import period as P
 from features import store_scope as S
 
 # « Informations complémentaires » au dos de la carte : le nombre de lignes et
@@ -787,8 +788,9 @@ def card_stats(days: int = Query(30, ge=1, le=365),
     mine = S.customer_ids(scope)
     people = {"id": {"$in": list(mine)}} if mine is not None else {}
     now = _now()
-    start = now - timedelta(days=days)
-    prev_start = start - timedelta(days=days)
+    # Analyses' own days (Paris, today the last one): the same figure everywhere
+    sp = P.span(days, now=now)
+    start, prev_start = sp.start, sp.prev_start
 
     def customers_created(a: datetime, b: datetime) -> int:
         return _db.customers.count_documents({

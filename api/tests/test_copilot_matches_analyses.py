@@ -219,5 +219,44 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check("without a model: the dates are said", "01/11/2026" in out["reply"] and "09/11/2026" in out["reply"], out.get("reply"))
     check("…and « à la même heure »", "à la même heure" in out["reply"], out.get("reply"))
 
+    # ------------------------------------------------------------------ every page (user, 2026-12-09)
+    print("« 7 derniers jours » : le même chiffre sur la page FidClic IA, la Carte, le Catalogue, le Dashboard")
+    from features import loyalty_card as LC, catalogue_page as CAT, dashboard_home as DH
+    LC._now = CAT._now = DH._now = lambda: now
+    visit(at_paris(2026, 12, 2, 20), 60.0)                  # inside « 168 h back », the day before Analyses' 7 days
+    visit(at_paris(2026, 11, 9, 8), 60.0)                   # the same for 30 days
+    visit(at_paris(2026, 12, 3, 0, 0), 4.0)                 # the first minute of the first day
+    for days in (7, 30, 90):
+        strip, cards = page(days=days), {c["key"]: c for c in K.activity("rt", days, now, scope("lib"))["cards"]}
+        check(f"FidClic IA, {days} jours: visits, revenue = Analyses",
+              (cards["visits"]["value"], round(cards["revenue"]["value"])) == (strip[VK]["value"], round(strip[RK]["value"])),
+              (cards["visits"]["value"], cards["revenue"]["value"], strip[VK]["value"], strip[RK]["value"]))
+        check("…their evolutions too", (cards["visits"]["delta"], cards["revenue"]["delta"])
+              == (strip[VK]["delta_pct"], strip[RK]["delta_pct"]), (cards["visits"]["delta"], strip[VK]["delta_pct"]))
+        check("…the chat says the same", K.period_figures("rt", K.period_of(f"{days} derniers jours", now), scope("lib"))["visits"]
+              == cards["visits"]["value"])
+        check("…the bars add up to the figure", sum(cards["visits"]["series"]) == cards["visits"]["value"], cards["visits"]["series"])
+        card = LC.card_stats(days=days, token_data=T(), request=Req("lib"))["qr_scans"]
+        check(f"Carte de fidélité, {days} jours: visits = Analyses", card["value"] == strip[VK]["value"], (card, strip[VK]))
+    week = K.activity("rt", 7, now, scope("lib"))["cards"][0]["series"]
+    check("7 bars = 7 days in Paris, the first one 3 décembre", week[0] == 2 and len(week) == 7, week)
+    home = DH.overview(request=Req("lib"), days=7, date_from=None, date_to=None, token_data=T())
+    check("Tableau de bord, 7 jours = Analyses", str(page(days=7)[VK]["value"]) in str(home), home.keys())
+    late = at_paris(2026, 12, 9, 0, 20)                     # just after midnight: UTC is still the 8th
+    clock(late)
+    check("just after midnight: 7 Paris days, never 8", [x["value"] for x in K.activity("rt", 7, late, scope("lib"))["cards"][:1]]
+          == [page(days=7)[VK]["value"]])
+    clock(now)
+    m7 = ask({"periode": "7 derniers jours"})
+    b7 = m7["periode_precedente"]
+    same("the 7 days before = Analyses on those very dates", b7, page(date_from=b7["du"], date_to=b7["au"]))
+    early = at_paris(2026, 12, 9, 9, 0)                     # 9 h in the morning: the 26th before 15 h counts too
+    visit(at_paris(2026, 11, 26, 10), 8.0)
+    clock(early)
+    e7 = ask({"periode": "7 derniers jours"}, when=early)["periode_precedente"]
+    same("…asked at 9 h: the first of those days is whole", e7, page(date_from="2026-11-26", date_to="2026-12-02"))
+    clock(now)
+    check("…7 whole days", (b7["du"], b7["au"]) == ("2026-11-26", "2026-12-02"), b7)
+
 print(f"\n{passed} passed, {failed} failed")
 sys.exit(1 if failed else 0)

@@ -42,6 +42,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
 from auth import require_role, TokenData
+from features import period as P
 from features import store_scope as S
 from features import role_perms as _RP  # noqa: E402  (« Modifier » checks, 2026-10-22)
 
@@ -173,7 +174,7 @@ def daily(tid: str, items: List[Dict[str, Any]], since: datetime, days: int,
         at = _aware(v.get("visit_time"))
         if not at:
             continue
-        key = at.strftime("%Y-%m-%d")
+        key = P.local(at).date().isoformat()
         for line in v.get("items") or []:
             pid = str(line.get("item_id") or "")
             if pid not in ids and not by_name.get(str(line.get("name") or "").strip().lower()):
@@ -182,11 +183,11 @@ def daily(tid: str, items: List[Dict[str, Any]], since: datetime, days: int,
             b = buckets.setdefault(key, {"sales": 0, "revenue": 0.0})
             b["sales"] += qty
             b["revenue"] += float(line.get("line_total") or (float(line.get("price") or 0) * qty))
-    start = since.date()
+    start = P.local(since).date()
     return [{"date": (start + timedelta(days=n)).isoformat(),
              "sales": int(buckets.get((start + timedelta(days=n)).isoformat(), {}).get("sales", 0)),
              "revenue": _money(buckets.get((start + timedelta(days=n)).isoformat(), {}).get("revenue", 0))}
-            for n in range(days + 1)]
+            for n in range(days)]
 
 
 def top_count(counts: List[int], share: float = TOP_SHARE) -> int:
@@ -212,7 +213,8 @@ def _payload(tid: str, days: int = DEFAULT_DAYS, scope: Optional["S.Scope"] = No
              can_edit: bool = True) -> Dict[str, Any]:
     days = days if days in PERIODS else DEFAULT_DAYS
     at = _now()
-    since, prev_since = at - timedelta(days=days), at - timedelta(days=2 * days)
+    sp = P.span(days, now=at)                # Analyses' own days: Paris, today the last one
+    since, prev_since = sp.start, sp.prev_start
     doc = _doc(tid)
     items = _items(doc)
     sold = sales(tid, items, since, scope=scope)
