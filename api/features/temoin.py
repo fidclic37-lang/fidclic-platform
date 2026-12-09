@@ -1,11 +1,11 @@
 """
 Groupe témoin — what FidClic really brings in, measured (user, 2026-10-25).
 
-« CA FidClic » counts every client back within 15 days of a message, but many
-would have come anyway (a regular due back that week). So, on each group
-send, 15 % of its clients — drawn at random, a new draw every send, so nobody
-is left out for good — do NOT get the message. Fifteen days later both groups
-are compared: what the messaged clients spent per head, minus what the
+« CA FidClic » counts every client back after a message, but many would have
+come anyway (a regular due back that week). So, on a big enough group send,
+15 % of its clients — drawn at random, a new draw every send, so nobody is
+left out for good — do NOT get the message. Once the campaign is over both
+groups are compared: what the messaged clients spent per head, minus what the
 témoin spent per head, times the messaged clients, is « +X € grâce à
 FidClic ». The clients who were coming anyway are in both groups alike, so
 they cancel out.
@@ -14,16 +14,29 @@ they cancel out.
                  repéré ») and the relance automations (inactifs, géolocali-
                  sation). NEVER: anniversaire, récompense, bienvenue, a message
                  to one client (a group send never escapes by its label).
-    Small sends  at least MIN_SEND_HOLD (4) held, so a small send still
-                 measures, but never more than half of it and nobody under 3
-                 clients (user, 2026-10-29: 3→1, 4–5→2, 6–7→3, 8–26→4,
-                 27+→15 %). Splitting a big send in small ones escapes nothing.
+    When         (user, 2026-12-09) only when the campaign lasts at least
+                 MIN_WINDOW_DAYS (7) AND at least MIN_HOLD (30) clients would
+                 be in the témoin — about 200 recipients. Below that nobody is
+                 held back: 10 témoin clients swing the answer from +14 to −9
+                 on a real +3, and a small shop would lose clients for nothing.
+                 A relance is one message at a time, so its 15 % keeps being
+                 drawn and its témoin fills up over the weeks.
+    Window       the campaign's own dates (services/measure_window): its
+                 offer's end, its event's day, « Sur la carte jusqu'au »;
+                 21 days for a message without a date. The same window as
+                 « Clients revenus », « CA généré » and Impact FidClic.
+    Always a     under MIN_HOLD matured témoin clients (a relance still
+    number       filling up, an old small send) the figure is EXPECTED VS
+                 ACTUAL instead: the messaged clients who came, minus the ones
+                 their own habit said would come in that window
+                 (campaign_learning.habit_chance). Less exact than a témoin,
+                 never « pas encore assez de données ».
+    Headline     under HEADLINE_EUROS (100 €) the clients come first, the €
+                 stays behind « Comment c'est calculé ? » (user, 2026-12-09).
     Owner        ON by default, switchable in Paramètres (« pas mesuré » then);
                  told in the composer, the automation editor, Paramètres and
                  Analyses. Only the counts are shown, never the témoin's
                  names, so the owner cannot message them aside and break it.
-    Honest       a send counts once its 15 days are over; under MIN_HOLD
-                 témoin clients the figure says « pas encore assez de données ».
 
 Campaigns keep the témoin in `campaigns.holdout_ids` (`recipient_ids` stays
 « sent to »). Automations write an `automation_log` row with status
@@ -44,11 +57,13 @@ from pydantic import BaseModel
 from auth import require_role
 from features.platform_access import require_admin
 from models import TokenData
+from services import measure_window as W
 
 SHARE = 0.15                     # user, 2026-10-25: « 15 % rakho »
-WINDOW_DAYS = 15                 # the CA FidClic window (fidclic_impact)
-MIN_HOLD = 30                    # témoin clients before a figure is claimed
-MIN_SEND_HOLD = 4                # user, 2026-10-29: « 3-4 ko nahi jaayega », not 15 % of a few
+MIN_HOLD = 30                    # user, 2026-12-09: « 30 rakh do » — témoin clients for a témoin figure
+MIN_WINDOW_DAYS = W.MIN_TEMOIN_DAYS   # user, 2026-12-09: « minimum 1 week k offer k liye »
+NO_DURATION_DAYS = W.NO_DURATION_DAYS
+HEADLINE_EUROS = 100             # user, 2026-12-09: under 100 €, the clients come first
 AUTOMATION_SCENARIOS = {"inactive", "geo"}          # the relance automations
 SINGLE_TEMPLATES = {"client", "brain"}              # « Contacter » one client
 READERS = ["business_owner", "administrateur", "manager"]
@@ -60,6 +75,7 @@ _db = None
 def init(db):
     global _db
     _db = db
+    W.init(db)
 
 
 def _aware(v: Any) -> Optional[datetime]:
@@ -88,12 +104,15 @@ def enabled(tid: Optional[str]) -> bool:
     return (t.get("temoin") or {}).get("enabled", True) is not False
 
 
-def hold_count(n: int) -> int:
-    """How many of a send of n clients are held back: 15 %, at least 4, at
-    most half — the messaged side is never the smaller one."""
-    if n < 3:
+def hold_count(n: int, days: Optional[int] = None) -> int:
+    """How many of a send of n clients are held back: 15 %, only when that is
+    at least MIN_HOLD and the campaign lasts at least MIN_WINDOW_DAYS (days
+    None = no date of its own, NO_DURATION_DAYS). Otherwise nobody."""
+    days = NO_DURATION_DAYS if days is None else days
+    if days < MIN_WINDOW_DAYS or not isinstance(n, int) or n <= 0:
         return 0
-    return min(max(MIN_SEND_HOLD, int(n * SHARE)), n // 2)
+    k = int(n * SHARE)
+    return k if k >= MIN_HOLD else 0
 
 
 def for_campaign(template: Optional[str], n: int = 2) -> bool:
@@ -104,11 +123,12 @@ def for_campaign(template: Optional[str], n: int = 2) -> bool:
 
 
 def split(tid: str, people: Sequence[Dict[str, Any]], seed: str,
-          template: Optional[str] = None) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """(sent, held back) for a group campaign; nobody held when switched off,
-    for one client, or for a send too small to spare one."""
+          template: Optional[str] = None, days: Optional[int] = None) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(sent, held back) for a group campaign lasting `days` (None: no date of
+    its own); nobody held when switched off, for one client, for a campaign
+    under a week or a send too small for 30 témoin clients."""
     people = list(people)
-    k = hold_count(len(people))
+    k = hold_count(len(people), days)
     if not k or not for_campaign(template, len(people)) or not enabled(tid):
         return people, []
     rng = random.Random(f"temoin:{seed}")
@@ -116,10 +136,14 @@ def split(tid: str, people: Sequence[Dict[str, Any]], seed: str,
     return [c for c in people if c["id"] not in held_ids], [c for c in people if c["id"] in held_ids]
 
 
-def holds_automation(tid: str, row: Dict[str, Any], cust_id: str, at: datetime) -> bool:
+def holds_automation(tid: str, row: Dict[str, Any], cust_id: str, at: datetime,
+                     until: Any = None) -> bool:
     """One relance automation message: is this client the témoin this time?
-    A fresh draw per message (the moment is in the key), reproducible."""
+    A fresh draw per message (the moment is in the key), reproducible. Never
+    when the message's offer is valid under MIN_WINDOW_DAYS."""
     if row.get("scenario") not in AUTOMATION_SCENARIOS or not enabled(tid):
+        return False
+    if W.days_between(at, W.message_end(at, until)) < MIN_WINDOW_DAYS:
         return False
     h = hashlib.sha256(f"{row.get('id')}:{cust_id}:{at.isoformat()}".encode()).digest()
     return int.from_bytes(h[:4], "big") / 2 ** 32 < SHARE
@@ -128,61 +152,105 @@ def holds_automation(tid: str, row: Dict[str, Any], cust_id: str, at: datetime) 
 # ---------------------------------------------------------------------------
 # What it shows
 # ---------------------------------------------------------------------------
-def _rows_campaign(c: Dict[str, Any]) -> List[Tuple[str, datetime, bool]]:
+Row = Tuple[str, datetime, bool, datetime]        # (client, sent at, held back, window end)
+
+
+def _rows_campaign(c: Dict[str, Any]) -> List[Row]:
     at = _aware(c.get("sent_at"))
     if not at or not c.get("holdout_ids"):
         return []
-    return ([(i, at, False) for i in c.get("recipient_ids") or []]
-            + [(i, at, True) for i in c.get("holdout_ids") or []])
+    end = W.campaign_end(c)
+    return ([(i, at, False, end) for i in c.get("recipient_ids") or []]
+            + [(i, at, True, end) for i in c.get("holdout_ids") or []])
 
 
-def _automation_rows(q: Dict[str, Any]) -> Dict[str, List[Tuple[str, datetime, bool]]]:
+def _automation_rows(q: Dict[str, Any]) -> Dict[str, List[Row]]:
     """Per automation, its messages and témoin since its first témoin (sends
-    from before had none to compare with)."""
+    from before had none to compare with), each with its own window."""
     logs = list(_db.automation_log.find({**q, "scenario": {"$in": list(AUTOMATION_SCENARIOS)},
                                          "status": {"$in": ["sent", "holdout"]}},
                                         {"_id": 0, "automation_id": 1, "customer_id": 1, "sent_at": 1, "status": 1,
-                                         "tenant_id": 1}))
+                                         "tenant_id": 1, "offer_until": 1}))
     first: Dict[str, datetime] = {}
     for g in logs:
         t = _aware(g.get("sent_at"))
         if g.get("status") == "holdout" and t and (g["automation_id"] not in first or t < first[g["automation_id"]]):
             first[g["automation_id"]] = t
-    out: Dict[str, List[Tuple[str, datetime, bool]]] = defaultdict(list)
+    out: Dict[str, List[Row]] = defaultdict(list)
     for g in logs:
         t = _aware(g.get("sent_at"))
         start = first.get(g.get("automation_id"))
         if t and start and t >= start:
-            out[g["automation_id"]].append((g["customer_id"], t, g.get("status") == "holdout"))
+            out[g["automation_id"]].append((g["customer_id"], t, g.get("status") == "holdout",
+                                            W.message_end(t, g.get("offer_until"))))
     return out
 
 
-def measure(tid: str, rows: Iterable[Tuple[str, datetime, bool]], now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Both groups' return and spend in the WINDOW_DAYS after each message —
-    only messages whose window is over — and the difference it made."""
+def headline(extra_revenue: Optional[float]) -> str:
+    """What the result leads with: the € from HEADLINE_EUROS up, else the
+    clients (the € stays in « Comment c'est calculé ? »)."""
+    return "euros" if extra_revenue is not None and extra_revenue >= HEADLINE_EUROS else "clients"
+
+
+def _expected(tid: str, rows: List[Row]) -> float:
+    """How many of these messaged clients their own habit said would come in
+    their message's window anyway (campaign_learning's habit, same window)."""
+    from features import campaign_learning as CL
+    if not rows:
+        return 0.0
+    ids = list({r[0] for r in rows})
+    first = {p["id"]: _aware(p.get("created_at"))
+             for p in _db.customers.find({"tenant_id": tid, "id": {"$in": ids}}, {"_id": 0, "id": 1, "created_at": 1})}
+    lo = min(r[1] for r in rows) - timedelta(days=CL.HABIT_DAYS)
+    hi = max(r[1] for r in rows)
+    seen: Dict[str, List[datetime]] = defaultdict(list)
+    for v in _db.visits.find({"tenant_id": tid, "customer_id": {"$in": ids}, "visit_time": {"$gte": lo, "$lt": hi}},
+                             {"_id": 0, "customer_id": 1, "visit_time": 1}):
+        t = _aware(v.get("visit_time"))
+        if t:
+            seen[v["customer_id"]].append(t)
+    total = 0.0
+    for cid, at, _, end in rows:
+        prior = sum(1 for t in seen.get(cid, []) if at - timedelta(days=CL.HABIT_DAYS) <= t < at)
+        total += CL.habit_chance(first.get(cid), prior, at, (end - at).total_seconds() / 86400)
+    return total
+
+
+def measure(tid: str, rows: Iterable[Row], now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Both groups' return and spend in each message's own window — only the
+    messages whose window is over — and the difference it made. Under
+    MIN_HOLD témoin clients: expected vs actual, still a number."""
     now = now or _now()
     rows = list(rows)
-    window = timedelta(days=WINDOW_DAYS)
-    done = [r for r in rows if r[1] + window <= now]
+    done = [r for r in rows if r[3] <= now]
     pending = len(rows) - len(done)
     g = {False: {"n": 0, "came": 0, "revenue": 0.0}, True: {"n": 0, "came": 0, "revenue": 0.0}}
     if done:
         ids = list({r[0] for r in done})
         lo = min(r[1] for r in done)
-        hi = max(r[1] for r in done) + window
+        hi = max(r[3] for r in done)
         visits: Dict[str, List[Tuple[datetime, float]]] = defaultdict(list)
         for v in _db.visits.find({"tenant_id": tid, "customer_id": {"$in": ids}, "visit_time": {"$gte": lo, "$lte": hi}},
                                  {"_id": 0, "customer_id": 1, "visit_time": 1, "amount_paid": 1}):
             t = _aware(v.get("visit_time"))
             if t:
                 visits[v["customer_id"]].append((t, float(v.get("amount_paid") or 0)))
-        for cid, at, held in done:
-            mine = [a for t, a in visits.get(cid, []) if at < t <= at + window]
+        for cid, at, held, end in done:
+            mine = [a for t, a in visits.get(cid, []) if at < t <= end]
             s = g[held]
             s["n"] += 1
             s["came"] += bool(mine)
             s["revenue"] += sum(mine)
-    return _figures(g[False], g[True], pending)
+    out = _figures(g[False], g[True], pending)
+    if not out["enough"] and g[False]["n"]:
+        sent = g[False]
+        exp = _expected(tid, [r for r in done if not r[2]])
+        more = sent["came"] - exp
+        per_visitor = sent["revenue"] / sent["came"] if sent["came"] else 0.0
+        out.update(method="attendus", expected_clients=round(exp, 1), extra_clients=round(more),
+                   extra_revenue=round(more * per_visitor, 2), points=round(100 * more / sent["n"], 1))
+        out["headline"] = headline(out["extra_revenue"])
+    return out
 
 
 def _figures(sent: Dict[str, Any], hold: Dict[str, Any], pending: int = 0) -> Dict[str, Any]:
@@ -195,9 +263,9 @@ def _figures(sent: Dict[str, Any], hold: Dict[str, Any], pending: int = 0) -> Di
     extra = round((a["per_client"] - b["per_client"]) * a["n"], 2) if a["n"] and b["n"] else None
     extra_visits = round((a["came"] / a["n"] - b["came"] / b["n"]) * a["n"]) if a["n"] and b["n"] else None
     return {"sent": a, "temoin": b, "pending": pending, "enough": enough, "min_hold": MIN_HOLD,
-            "extra_revenue": extra, "extra_clients": extra_visits,
+            "method": "temoin", "extra_revenue": extra, "extra_clients": extra_visits, "headline": headline(extra),
             "points": round(a["rate"] - b["rate"], 1) if a["rate"] is not None and b["rate"] is not None else None,
-            "window_days": WINDOW_DAYS, "share": int(SHARE * 100)}
+            "window_days": None, "no_duration_days": NO_DURATION_DAYS, "share": int(SHARE * 100)}
 
 
 def campaign_block(tid: str, c: Dict[str, Any], now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
@@ -205,9 +273,10 @@ def campaign_block(tid: str, c: Dict[str, Any], now: Optional[datetime] = None) 
     if not c.get("holdout_ids"):
         return None
     out = measure(tid, _rows_campaign(c), now)
-    at = _aware(c.get("sent_at"))
+    end = W.campaign_end(c)
     out["counts"] = {"sent": len(c.get("recipient_ids") or []), "temoin": len(c["holdout_ids"])}
-    out["ready_on"] = (at + timedelta(days=WINDOW_DAYS)).isoformat() if at else None
+    out["window_days"] = W.campaign_days(c)
+    out["ready_on"] = end.isoformat() if end else None
     return out
 
 
@@ -227,9 +296,10 @@ def period(tid: str, since: datetime, until: datetime, now: Optional[datetime] =
     now = now or _now()
     rng = {"$gte": since, "$lt": until}
     keep = (lambda r: r[0] in customer_ids) if customer_ids is not None else (lambda r: True)
-    camp_rows: List[Tuple[str, datetime, bool]] = []
+    camp_rows: List[Row] = []
     for c in _db.campaigns.find({"tenant_id": tid, "sent_at": rng, "holdout_ids.0": {"$exists": True}},
-                                {"_id": 0, "recipient_ids": 1, "holdout_ids": 1, "sent_at": 1}):
+                                {"_id": 0, "recipient_ids": 1, "holdout_ids": 1, "sent_at": 1, "kind": 1, "offer": 1,
+                                 "event": 1, "defi": 1, "visible_until": 1}):
         camp_rows += [r for r in _rows_campaign(c) if keep(r)]
     auto_rows = [r for rows in _automation_rows({"tenant_id": tid, "sent_at": rng}).values() for r in rows if keep(r)]
     out = measure(tid, camp_rows + auto_rows, now)
@@ -247,8 +317,9 @@ class TemoinIn(BaseModel):
 
 @router.get("/api/owner/temoin")
 def get_settings(token_data: TokenData = Depends(require_role(READERS, partial_ok=True))):
-    return {"enabled": enabled(token_data.tenant_id), "share": int(SHARE * 100), "window_days": WINDOW_DAYS,
-            "min_hold": MIN_HOLD, "min_hold_send": MIN_SEND_HOLD, "can_edit": token_data.role == "business_owner"}
+    return {"enabled": enabled(token_data.tenant_id), "share": int(SHARE * 100), "min_hold": MIN_HOLD,
+            "min_window_days": MIN_WINDOW_DAYS, "no_duration_days": NO_DURATION_DAYS,
+            "can_edit": token_data.role == "business_owner"}
 
 
 @router.put("/api/owner/temoin")
@@ -267,7 +338,8 @@ def admin_uplift(_: TokenData = Depends(require_admin("ai"))):
     sectors: Dict[str, Dict[str, Any]] = defaultdict(lambda: {"shops": set(), "sends": 0, "rows": []})
     tenants = {t["id"]: (t.get("sector") or "autre") for t in _db.tenants.find({}, {"_id": 0, "id": 1, "sector": 1})}
     for c in _db.campaigns.find({"holdout_ids.0": {"$exists": True}},
-                                {"_id": 0, "tenant_id": 1, "recipient_ids": 1, "holdout_ids": 1, "sent_at": 1}):
+                                {"_id": 0, "tenant_id": 1, "recipient_ids": 1, "holdout_ids": 1, "sent_at": 1,
+                                 "kind": 1, "offer": 1, "event": 1, "defi": 1, "visible_until": 1}):
         s = sectors[tenants.get(c["tenant_id"], "autre")]
         s["shops"].add(c["tenant_id"])
         s["sends"] += 1
@@ -298,4 +370,4 @@ def admin_uplift(_: TokenData = Depends(require_admin("ai"))):
                     "per_100": round(f["extra_revenue"] / f["sent"]["n"] * 100, 2)
                     if f["extra_revenue"] is not None and f["sent"]["n"] else None})
     return {"sectors": out, "total": _figures(total[False], total[True]),
-            "share": int(SHARE * 100), "window_days": WINDOW_DAYS, "min_hold": MIN_HOLD}
+            "share": int(SHARE * 100), "no_duration_days": NO_DURATION_DAYS, "min_hold": MIN_HOLD}

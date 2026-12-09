@@ -37,6 +37,8 @@ os.environ["DISABLE_SEED"] = "1"
 
 with mongomock.patch(servers=(("localhost", 27017),)):
     import server                      # noqa: F401 — boots the app + db
+    from services import measure_window as _MWT  # noqa: E402 — the new rules from the start
+    _MWT._since = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)   # (the old ones: test_rules_since)
     from features import dashboard_home as DH, clients_page as CP
 
     db = server.db
@@ -147,7 +149,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check("a client who was sent something and then came in is counted",
           imp["value"] == 40.0)          # c1's two visits: 30 + 10
     check("clients nobody contacted are not", imp["value"] != 100.0)
-    check("the attribution window is published, not hidden", imp["window_days"] == 15)
+    check("the attribution window is published, not hidden", imp["window_days"] == 21)   # no date of its own: 21 (user, 2026-12-09)
     db.push_wallet_log.insert_one({"id": "l1", "tenant_id": "t1", "scenario_id": "s1",
                                    "customer_id": "c2", "sent_at": now - dt.timedelta(days=5)})
     check("a Push Wallet send counts the same as a campaign",

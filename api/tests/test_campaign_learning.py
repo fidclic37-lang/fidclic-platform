@@ -27,6 +27,8 @@ os.environ["DISABLE_SEED"] = "1"
 
 with mongomock.patch(servers=(("localhost", 27017),)):
     import server
+    from services import measure_window as _MWT  # noqa: E402 — the new rules from the start
+    _MWT._since = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)   # (the old ones: test_rules_since)
     import auth
     import httpx
     from features import campaign_learning as CL
@@ -116,7 +118,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     regs = clients("t1", 30, regular=True)
     k_reg = campaign("t1", regs, "Merci", "À bientôt", now - dt.timedelta(days=40), came=20)
     m = CL.measure("t1", db.campaigns.find_one({"id": k_reg}))
-    p = 1 - __import__("math").exp(-(12 / 180) * 15)
+    p = 1 - __import__("math").exp(-(12 / 180) * 21)        # no date of its own: 21 days (user, 2026-12-09)
     check("expected = each regular's own chance of coming anyway", abs(m["expected"] - 30 * p) < 0.05, m)
     check("so 20 regulars back is not a triumph", abs(m["effect"] - (20 - 30 * p) / 30) < 0.002 and m["effect"] < 0.1, m)
     check("its money", m["revenue"] == 200.0 and m["came"] == 20 and m["mature"] is True)
@@ -128,13 +130,13 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     print("\nWhat works — and only when it holds up")
     sleepers = lambda: clients("t1", 30)
     for i in range(2):
-        campaign("t1", sleepers(), "☕ Café offert", "Votre café est offert cette semaine", now - dt.timedelta(days=20 + i), came=18)
-        campaign("t1", sleepers(), "Promo", "-20% sur votre prochaine visite", now - dt.timedelta(days=25 + i), came=4)
+        campaign("t1", sleepers(), "☕ Café offert", "Votre café est offert cette semaine", now - dt.timedelta(days=22 + i), came=18)
+        campaign("t1", sleepers(), "Promo", "-20% sur votre prochaine visite", now - dt.timedelta(days=27 + i), came=4)
     L = CL.learnings("t1")
     check("two campaigns a side: nothing is claimed", not any(f["dimension"] == "offer" for f in L["learnings"]), L["learnings"][:1])
     for i in range(2):
-        campaign("t1", sleepers(), "☕ Café offert", "Votre café est offert ce mois-ci", now - dt.timedelta(days=30 + i), came=17)
-        campaign("t1", sleepers(), "Promo", "-15% pour vous", now - dt.timedelta(days=33 + i), came=5)
+        campaign("t1", sleepers(), "☕ Café offert", "Votre café est offert ce mois-ci", now - dt.timedelta(days=32 + i), came=17)
+        campaign("t1", sleepers(), "Promo", "-15% pour vous", now - dt.timedelta(days=35 + i), came=5)
     L = CL.learnings("t1")
     offer = {f["value"]: f for f in L["learnings"] if f["dimension"] == "offer"}
     check("four a side: a gift works better here, and it is solid",
@@ -159,8 +161,8 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     for t in ("s1", "s2"):
         db.tenants.insert_one({"id": t, "name": t, "sector": "cafe", "plan": "gold", "created_at": now})
         for i in range(2):
-            campaign(t, clients(t, 30), "Croissant offert", "Un croissant offert", now - dt.timedelta(days=20 + i), came=16)
-            campaign(t, clients(t, 30), "Remise", "-10% demain", now - dt.timedelta(days=22 + i), came=4)
+            campaign(t, clients(t, 30), "Croissant offert", "Un croissant offert", now - dt.timedelta(days=22 + i), came=16)
+            campaign(t, clients(t, 30), "Remise", "-10% demain", now - dt.timedelta(days=24 + i), came=4)
         CL.learnings(t)
     db.tenants.insert_one({"id": "new", "name": "Nouveau café", "sector": "cafe", "plan": "gold", "created_at": now})
     db.tenants.insert_one({"id": "bak", "name": "Boulangerie", "sector": "bakery", "plan": "gold", "created_at": now})

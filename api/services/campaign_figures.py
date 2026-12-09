@@ -9,16 +9,18 @@ clicks and 5 547 € for the same 7).
     Ouvertures  services/card_opens (the card opened within 72 h of the send,
              the offer opened, its link clicked) — already the Campagnes and
              Automatisations definition.
-    CA généré   a recipient's visits in the ATTRIBUTION_DAYS after a send, and
-             each visit once: it goes to the LATEST campaign that reached that
-             client before it (last touch — the rule of « CA FidClic »,
-             features/fidclic_impact). Campagnes added a visit to every
-             campaign of those 15 days (two campaigns, twice); Analyses kept
-             one visit per client and 30 days.
+    CA généré   a recipient's visits during the campaign's OWN window — its
+             end date, 21 days without one (services/measure_window, user
+             2026-12-09; it was a fixed 15 days) — and each visit once: it
+             goes to the LATEST campaign that reached that client before it
+             and whose window is still open (last touch — the rule of « CA
+             FidClic », features/fidclic_impact). Campagnes added a visit to
+             every campaign of those days (two campaigns, twice); Analyses
+             kept one visit per client and 30 days.
     Ventes   those visits, counted.
 
 A campaign is counted in a period when it was sent in that period; its
-visits are those of its own 15 days, whatever the period — so the same
+visits are those of its own window, whatever the period — so the same
 campaigns give the same totals on both pages.
 """
 from __future__ import annotations
@@ -28,10 +30,14 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
-ATTRIBUTION_DAYS = 15
-OPEN_WINDOW_H = 72
+from services import measure_window as W
 
-REVENUE_NOTE = (f"CA généré : la dépense des destinataires dans les {ATTRIBUTION_DAYS} jours suivant l'envoi. "
+ATTRIBUTION_DAYS = W.NO_DURATION_DAYS     # a campaign without dates; one with dates: until its end
+OPEN_WINDOW_H = 72
+WINDOW_FIELDS = {"sent_at": 1, "kind": 1, "offer": 1, "event": 1, "defi": 1, "visible_until": 1}
+
+REVENUE_NOTE = ("CA généré : la dépense des destinataires pendant la campagne, jusqu'à sa date de fin "
+                f"({ATTRIBUTION_DAYS} jours si elle n'en a pas). "
                 "Une visite compte une seule fois, pour la campagne la plus récente reçue avant elle.")
 
 
@@ -69,30 +75,31 @@ def attribution(db, tid: str, campaigns: Iterable[Dict[str, Any]],
 
     if not rows:
         return done(out)
-    window = timedelta(days=ATTRIBUTION_DAYS)
+    ends = {c["id"]: W.campaign_end(c) for c in rows}
     lo = min(_aware(c["sent_at"]) for c in rows)
-    hi = max(_aware(c["sent_at"]) for c in rows) + window
+    hi = max(ends.values())
     wanted = {c["id"]: set(c.get("recipient_ids") or []) for c in rows}
     people = set().union(*wanted.values())
     if not people:
         return done(out)
 
-    # every send that could claim a visit between lo and hi, per client
+    # every send that could claim a visit between lo and hi, per client:
+    # (sent at, campaign, its window's end)
     sends: Dict[str, List[tuple]] = defaultdict(list)
-    for c in db.campaigns.find({"tenant_id": tid, "status": "sent"},
-                               {"_id": 0, "id": 1, "sent_at": 1, "recipient_ids": 1}):
-        at = _aware(c.get("sent_at"))
-        if not at or at > hi or at + window < lo:
+    for c in db.campaigns.find({"tenant_id": tid, "status": "sent", "sent_at": {"$lte": hi}},
+                               {"_id": 0, "id": 1, "recipient_ids": 1, **WINDOW_FIELDS}):
+        at, end = _aware(c.get("sent_at")), W.campaign_end(c)
+        if not at or at > hi or end < lo:
             continue
         for cid in set(c.get("recipient_ids") or []) & people:
-            sends[cid].append((at, c["id"]))
+            sends[cid].append((at, c["id"], end))
     for c in rows:                                  # the page's own (store-limited) lists
         at = _aware(c["sent_at"])
         for cid in wanted[c["id"]]:
-            if (at, c["id"]) not in sends[cid]:
-                sends[cid].append((at, c["id"]))
+            if not any(s[1] == c["id"] for s in sends[cid]):
+                sends[cid].append((at, c["id"], ends[c["id"]]))
     for lst in sends.values():
-        lst.sort()
+        lst.sort(key=lambda s: (s[0], s[1]))
 
     q: Dict[str, Any] = {"tenant_id": tid, "customer_id": {"$in": list(people)},
                          "visit_time": {"$gte": lo, "$lte": hi}, **(visit_filter or {})}
@@ -102,8 +109,10 @@ def attribution(db, tid: str, campaigns: Iterable[Dict[str, Any]],
         lst = sends.get(cust)
         if not t or not lst:
             continue
-        i = bisect_right([s[0] for s in lst], t) - 1        # the latest send at or before the visit
-        if i < 0 or t - lst[i][0] > window:
+        i = bisect_right([s[0] for s in lst], t) - 1        # the latest send at or before the visit…
+        while i >= 0 and lst[i][2] < t:                     # … whose window is still open
+            i -= 1
+        if i < 0:
             continue
         camp = lst[i][1]
         if camp in out and cust in wanted[camp]:

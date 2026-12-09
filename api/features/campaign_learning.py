@@ -10,13 +10,15 @@ compares the parts.
     Counting who came back after a message is not enough: a message to the
     regulars always « works », because they were coming anyway. So each
     recipient's own habit is read from their visits in the HABIT_DAYS before
-    the send, and turned into the chance they would have come in the next
-    WINDOW_DAYS anyway (expected). The effect is what came on top:
+    the send, and turned into the chance they would have come during the
+    campaign's own window anyway (expected: its end date, WINDOW_DAYS without
+    one — services/measure_window, user 2026-12-09). The effect is what came
+    on top:
 
         effet = (clients revenus − clients attendus) / clients touchés
 
     shown as « +9 clients pour 100 touchés ». A campaign is « mûre » once its
-    WINDOW_DAYS are over; only mature campaigns teach anything.
+    window is over; only mature campaigns teach anything.
 
 2. WHAT A CAMPAIGN WAS — its traits
     Read from the campaign itself: the offer (cadeau / remise / points bonus /
@@ -58,6 +60,8 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from services import measure_window as W
+
 from auth import require_role
 from models import TokenData
 from features import store_scope as S
@@ -67,7 +71,7 @@ _db = None
 
 READERS = ["business_owner", "administrateur", "manager"]
 PARIS = ZoneInfo("Europe/Paris")
-WINDOW_DAYS = 15          # the same attribution window as CA FidClic and the Campagnes page
+WINDOW_DAYS = W.NO_DURATION_DAYS   # a message without dates; a campaign uses its own (services/measure_window)
 HABIT_DAYS = 180          # how far back a client's habit is read
 MIN_CAMPAIGNS = 3         # per side, before a comparison is stated
 MIN_RECIPIENTS = 30       # per side
@@ -180,14 +184,19 @@ def campaign_traits(c: Dict[str, Any]) -> Dict[str, str]:
 # ---------------------------------------------------------------------------
 # 1. What a campaign did
 # ---------------------------------------------------------------------------
-def _habit(first: Optional[datetime], prior: int, sent_at: datetime) -> float:
-    """The chance this client comes within WINDOW_DAYS anyway, from the
-    visits of their last HABIT_DAYS (or since they joined, if later)."""
+def _habit(first: Optional[datetime], prior: int, sent_at: datetime, days: float = WINDOW_DAYS) -> float:
+    """The chance this client comes within `days` anyway (the campaign's own
+    window, services/measure_window), from the visits of their last
+    HABIT_DAYS (or since they joined, if later)."""
+    days = max(1.0, float(days))
     known = HABIT_DAYS
     if first:
-        known = max(WINDOW_DAYS, min(HABIT_DAYS, (sent_at - first).days))
+        known = max(days, min(HABIT_DAYS, (sent_at - first).days))
     rate = prior / known
-    return min(0.95, 1 - math.exp(-rate * WINDOW_DAYS))
+    return min(0.95, 1 - math.exp(-rate * days))
+
+
+habit_chance = _habit           # features/temoin: the same habit for « expected vs actual »
 
 
 def measure(tid: str, c: Dict[str, Any], at: Optional[datetime] = None,
@@ -198,7 +207,8 @@ def measure(tid: str, c: Dict[str, Any], at: Optional[datetime] = None,
     ids = [i for i in (c.get("recipient_ids") or []) if only is None or i in only]
     if not sent_at or not ids:
         return None
-    end = sent_at + timedelta(days=WINDOW_DAYS)
+    end = W.campaign_end(c)                  # its own dates, 21 days without (user, 2026-12-09)
+    span = (end - sent_at).total_seconds() / 86400
     mature = at >= end
     people = {p["id"]: p for p in _db.customers.find({"tenant_id": tid, "id": {"$in": ids}},
                                                      {"_id": 0, "id": 1, "created_at": 1})}
@@ -216,12 +226,13 @@ def measure(tid: str, c: Dict[str, Any], at: Optional[datetime] = None,
         elif t <= min(end, at):
             came[cid] = came.get(cid, 0.0) + float(v.get("amount_paid") or 0)
     # An unfinished window is compared with the part of the habit it covers.
-    share = 1.0 if mature else max(0.0, min(1.0, (at - sent_at).total_seconds() / (WINDOW_DAYS * 86400)))
-    expected = sum(_habit(_aware((people.get(i) or {}).get("created_at")), prior[i], sent_at) for i in ids) * share
+    share = 1.0 if mature else max(0.0, min(1.0, (at - sent_at).total_seconds() / (span * 86400)))
+    expected = sum(_habit(_aware((people.get(i) or {}).get("created_at")), prior[i], sent_at, span) for i in ids) * share
     n = len(ids)
     return {"n": n, "came": len(came), "expected": round(expected, 2), "revenue": round(sum(came.values()), 2),
             "effect": round((len(came) - expected) / n, 4), "mature": mature,
-            "day": min(WINDOW_DAYS, max(0, (at - sent_at).days))}
+            "day": min(W.days_between(sent_at, end), max(0, (at - sent_at).days)),
+            "window_days": W.days_between(sent_at, end)}
 
 
 def _sector(tid: str) -> str:
@@ -252,8 +263,8 @@ def outcomes(tid: str, at: Optional[datetime] = None) -> List[Dict[str, Any]]:
     at = at or _now()
     out = []
     done = {r["campaign_id"]: r for r in _db.campaign_outcomes.find({"tenant_id": tid}, {"_id": 0})}
-    for c in _db.campaigns.find({"tenant_id": tid, "status": "sent",
-                                 "sent_at": {"$lte": at - timedelta(days=WINDOW_DAYS)}}, {"_id": 0}):
+    # a campaign is mature once its own window is over (7 days for a week's offer)
+    for c in _db.campaigns.find({"tenant_id": tid, "status": "sent", "sent_at": {"$lte": at}}, {"_id": 0}):
         if c.get("id") and c.get("recipient_ids"):
             o = outcome(c, at, done.get(c["id"]))
             if o:
@@ -336,7 +347,8 @@ def learnings(tid: str, at: Optional[datetime] = None) -> Dict[str, Any]:
     return {"learnings": rows, "campaigns_measured": len(own_rows), "sector": sector,
             "sector_shops": len({r["tenant_id"] for r in pool}), "window_days": WINDOW_DAYS,
             "needs": MIN_CAMPAIGNS, "best_time": best_time,
-            "method": (f"Pour chaque campagne, les clients revenus dans les {WINDOW_DAYS} jours sont comparés "
+            "method": ("Pour chaque campagne, les clients revenus pendant sa durée (jusqu'à sa date de fin, "
+                       f"{WINDOW_DAYS} jours sans date) sont comparés "
                        "à ceux qui seraient venus de toute façon, d'après leurs habitudes des 6 derniers mois. "
                        f"Une conclusion n'est affichée qu'avec au moins {MIN_CAMPAIGNS} campagnes de chaque côté "
                        "et un écart que le hasard explique mal.")}

@@ -32,6 +32,26 @@ const Message = ({ text }) => (
     : <React.Fragment key={i}>{p}</React.Fragment>))}</>
 );
 
+// « CA généré », the whole picture (user, 2026-12-09): the headline stays; the
+// detail says how much the campaign brought and how much these clients spend
+// at their usual rhythm anyway (the client brain's « attendus »).
+function CameBy({ by, days }) {
+  const c = by?.campaign; const h = by?.habit;
+  if (!c || !h || (c.visits + h.visits) === 0) return null;
+  const v = (n) => `${nf(n)} visite${n > 1 ? 's' : ''}`;
+  const cl = (n) => `${nf(n)} client${n > 1 ? 's' : ''}`;
+  return (
+    <details data-testid="came-by" className="mt-3 rounded-xl border border-[#E6EEFB] bg-[#F8FAFF] px-3 py-2 text-[13px] text-[#0B1C3F]">
+      <summary className="cursor-pointer font-semibold text-[#1463FF]">Plus de détails : d'où vient ce CA généré ?</summary>
+      <ul className="mt-2 space-y-1.5 leading-snug">
+        <li><b className="text-[#059669]">{v(c.visits)} · {eur(c.revenue)}</b> grâce à la campagne : {cl(c.clients)} qui {c.clients > 1 ? "n'avaient" : "n'avait"} pas l'habitude de venir à ce moment-là.</li>
+        <li><b className="text-[#64748B]">{v(h.visits)} · {eur(h.revenue)}</b> à leur rythme habituel : {cl(h.clients)} qui {h.clients > 1 ? 'viennent' : 'vient'} d'habitude à cette période.</li>
+      </ul>
+      <p className="mt-1.5 text-[12px] text-[#64748B]">Le CA généré compte toutes les visites des destinataires pendant la campagne{days ? ` (${days} jours)` : ''} : les deux ensemble.</p>
+    </details>
+  );
+}
+
 function Stat({ icon: I, tone, value, label, hint, wide }) {
   return (
     <div className={`rounded-xl border border-[#E6EEFB] p-3 ${wide ? 'col-span-2 sm:col-span-1' : ''}`}>
@@ -110,6 +130,7 @@ export default function CampaignDetail({ id, onClose, onEdit, onCancel, onDelete
                     <Stat icon={RotateCcw} tone={['#E3F6EC', '#059669']} value={nf(st.came_back)} label="Clients revenus" hint={`${st.came_back_rate} % en ${st.window_days} j`} />
                     <Stat icon={Euro} tone={['#FFF1DC', '#F59E0B']} value={eur(st.revenue)} label="CA généré" hint={`en ${st.window_days} jours`} wide />
                   </div>
+                  <CameBy by={st.came_by} days={st.window_days} />
                   {st.temoin && <div className="mt-3"><TemoinResult t={st.temoin} what="cette campagne" /></div>}
                 </div>
               )}

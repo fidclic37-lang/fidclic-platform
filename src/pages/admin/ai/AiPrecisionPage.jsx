@@ -76,7 +76,7 @@ function UpliftJournal() {
   return (
     <section className="mt-4 rounded-2xl border border-[#EDF1F7] bg-white p-4" data-testid="precision-uplift">
       <h2 className="text-[15px] font-bold text-[#0B1C3F]">Groupe témoin : ce que les messages rapportent vraiment</h2>
-      <p className="mt-0.5 text-[12.5px] text-[#64748B]">{u.share} % de chaque envoi groupé et de chaque relance, tirés au hasard, sans message ; comparés {u.window_days} jours après.
+      <p className="mt-0.5 text-[12.5px] text-[#64748B]">{u.share} % de chaque envoi groupé et de chaque relance, tirés au hasard, sans message ; comparés à la fin de chaque campagne ({u.no_duration_days || 21} jours sans date).
         Toutes boutiques{t.sent.n ? ` : ${rate(t.sent.rate)} revenus avec le message contre ${rate(t.temoin.rate)} sans (${t.temoin.n} témoins), ${eur(t.extra_revenue)}` : ' : pas encore de mesure'}.</p>
       {u.sectors.length > 0 && (
         <table className="mt-2 w-full text-[13px]">

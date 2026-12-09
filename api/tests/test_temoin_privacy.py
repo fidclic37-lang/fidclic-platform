@@ -41,6 +41,8 @@ def check(label, cond, detail=None):
 
 def main():
     import server
+    from services import measure_window as _MWT  # noqa: E402 — the new rules from the start
+    _MWT._since = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)   # (the old ones: test_rules_since)
     import auth
     import httpx
     import features.wallet_passes as WP
@@ -66,8 +68,9 @@ def main():
                           {"email": "m@x.fr", "role": "manager", "tenant_id": "t1", "active": True}])
     tok = lambda e, r: {"Authorization": "Bearer " + auth.create_access_token({"sub": e, "role": r, "tenant_id": "t1"})}  # noqa: E731
     H, MGR = tok("o@x.fr", "business_owner"), tok("m@x.fr", "manager")
-    for i in range(60):
-        db.customers.insert_one({"id": f"c{i:02d}", "tenant_id": "t1", "name": f"Client {60 - i:02d}", "visits": 2,
+    # a témoin needs ≥ 30 held, so ≈ 200 clients in the send (user, 2026-12-09)
+    for i in range(260):
+        db.customers.insert_one({"id": f"c{i:02d}", "tenant_id": "t1", "name": f"Client {260 - i:03d}", "visits": 2,
                                  "created_at": now - dt.timedelta(days=200), "barcode_id": f"B{i}",
                                  "last_visit_date": now - dt.timedelta(days=100)})
 
@@ -76,9 +79,9 @@ def main():
              json={"title": "Une attention", "message": "Bonjour {prénom}", "audience": {"mode": "all"}})
     camp = db.campaigns.find_one({"id": r.json()["id"]}, {"_id": 0})
     held = set(camp.get("holdout_ids") or [])
-    check(f"the composer's send has a témoin ({len(held)} of 60)", r.status_code == 200 and len(held) >= 7, r.text[:200])
+    check(f"the composer's send has a témoin ({len(held)} of 260)", r.status_code == 200 and len(held) == 39, r.text[:200])
     g = http("POST", "/api/owner/campaigns/send-to-group", headers=H,
-             json={"customer_ids": [f"c{i:02d}" for i in range(40)], "title": "Groupe", "content": "Bonjour"})
+             json={"customer_ids": [f"c{i:02d}" for i in range(220)], "title": "Groupe", "content": "Bonjour"})
     grp = db.campaigns.find_one({"id": (g.json() or {}).get("id")}, {"_id": 0}) or {}
     held_g = set(grp.get("holdout_ids") or [])
     check(f"« Contacter (N) » has its témoin too ({g.status_code}, {len(held_g)})", g.status_code == 200 and held_g, g.text[:200])

@@ -18,7 +18,14 @@ test('a campaign with a témoin names everyone targeted, without saying who was 
   const br = await (await request.get('/api/owner/branches', { headers: H })).json();
   const store = ((br && br.branches) || br || []).find((x) => x.status !== 'closed')?.id || '';
   const SH = { ...H, 'X-FidClic-Store': store };
-  const title = `Témoin privé ${Date.now() % 100000}`;
+  // a témoin needs ≥ 30 held, ≈ 200 clients (user, 2026-12-09): the demo shop is
+  // smaller, so 230 made-up clients are imported first (local in-memory server only)
+  const tag = Date.now() % 100000;
+  const rows = Array.from({ length: 230 }, (_, i) => ({ name: `Témoin Test ${tag} ${i}`,
+    phone: `07${String(tag).padStart(5, '0').slice(-4)}${String(i).padStart(4, '0')}`, line: i + 2 }));
+  const imp = await request.post('/api/owner/clients/import/commit', { headers: SH, data: { rows, consent: true, invite: false } });
+  expect(imp.ok(), await imp.text()).toBeTruthy();
+  const title = `Témoin privé ${tag}`;
   const sent = await request.post('/api/owner/campaigns/compose', { headers: SH,
     data: { title, message: 'Bonjour {prénom}', audience: { mode: 'all' } } });
   expect(sent.ok(), await sent.text()).toBeTruthy();

@@ -39,6 +39,8 @@ def check(label, cond, show=None):
 def main():
     with contextlib.redirect_stdout(io.StringIO()):
         import server
+        from services import measure_window as _MWT  # noqa: E402 — the new rules from the start
+        _MWT._since = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)   # (the old ones: test_rules_since)
     import auth
     import httpx
     import features.wallet_passes as WP
@@ -141,8 +143,9 @@ def main():
 
     print("\nCe que l'idée a rapporté (groupe témoin)")
     db.campaigns.delete_many({})
-    # sent 20 days ago: 160 messaged, 40 témoin; messaged came back more and spent more
-    sent_at = now - dt.timedelta(days=20)
+    # sent 25 days ago (no date of its own: 21 days, over): 160 messaged, 40
+    # témoin; messaged came back more and spent more
+    sent_at = now - dt.timedelta(days=25)
     rec_ids = [f"r{i}" for i in range(160)]
     hold_ids = [f"h{i}" for i in range(40)]
     for i, cid in enumerate(rec_ids + hold_ids):
@@ -168,10 +171,24 @@ def main():
     hit = [x for x in (cp.get("recommendations") or {}).get("all") or [] if RJ.key_of(x) == "relance_inactifs"]
     check("…shown on the Copilote card", hit and (hit[0].get("last_result") or {}).get("text") == line,
           [RJ.key_of(x) for x in (cp.get("recommendations") or {}).get("all") or []])
-    check("a pending one (< 15 days): « Envoyée le …, résultat le … »",
-          RJ.line({"pending": 5, "sent_at": (now - dt.timedelta(days=3)).isoformat(), "enough": False}).startswith("Envoyée le "))
-    check("too few témoin clients: said plainly",
-          RJ.line({"pending": 0, "enough": False, "extra_revenue": 120.0}) == "La dernière fois : trop peu de clients témoins pour conclure")
+    check("a pending one: « Envoyée le …, résultat le … » on its own end date",
+          RJ.line({"pending": 5, "sent_at": "2026-12-01T10:00:00+00:00", "ready_on": "2026-12-11T22:59:59+00:00",
+                   "enough": False}) == "Envoyée le 01/12, résultat le 11/12")
+    check("…without an end date: 21 days after",
+          RJ.line({"pending": 5, "sent_at": "2026-12-01T10:00:00+00:00", "enough": False}) == "Envoyée le 01/12, résultat le 22/12")
+    # never « trop peu » (user, 2026-12-09): a slightly less exact figure instead
+    check("too few témoin clients: the « d'après leurs habitudes » figure",
+          RJ.line({"pending": 0, "enough": False, "method": "attendus", "extra_revenue": 120.0, "extra_clients": 6})
+          == "La dernière fois : ≈ +120 € (d'après leurs habitudes)")
+    check("under 100 €: the clients lead",
+          RJ.line({"pending": 0, "enough": True, "method": "temoin", "extra_revenue": 60.0, "extra_clients": 3})
+          == "La dernière fois : +3 clients revenus (mesuré avec le groupe témoin)")
+    check("…one client, singular",
+          RJ.line({"pending": 0, "enough": False, "method": "attendus", "extra_revenue": 0.0, "extra_clients": 1})
+          == "La dernière fois : ≈ +1 client revenu (d'après leurs habitudes)")
+    check("an old stored « too few » result: no line, never « trop peu »",
+          RJ.line({"pending": 0, "enough": False, "extra_revenue": 120.0}) is None)
+    check("the result carries what the line needs", {"method", "extra_clients", "headline"} <= set(o), sorted(o))
     check("nothing gained: said plainly",
           RJ.line({"pending": 0, "enough": True, "extra_revenue": -40.0}) == "La dernière fois : pas de gain mesuré")
     check("never measured (no témoin): no line", RJ.line({}) is None and RJ.line(None) is None)

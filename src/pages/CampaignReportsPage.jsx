@@ -13,7 +13,7 @@ import InfoTip from '../components/InfoTip';
  * (features/campaign_report.py, user 2026-10-02). Pro AI.
  *
  * The owner picks the day of the month the report is written (16 by default,
- * so every campaign of the month has had its 15 days) and whether it is also
+ * so most campaigns of the month are over; the others say when) and whether it is also
  * emailed. Each report: the month's figures, against the month before, the
  * best and weakest sends, every send, the Autopilot's month, what works here
  * and what to do next. A PDF of it, any time.
@@ -126,7 +126,7 @@ function Report({ month }) {
         {d.pending.length > 0 && (
           <p className="mt-2 flex items-start gap-1.5 rounded-xl bg-[#EEF2F8] px-3 py-2 text-[12px] text-[#475569]">
             <Clock size={13} className="mt-px shrink-0" /> {d.pending.length} campagne{d.pending.length > 1 ? 's' : ''} pas encore
-            mesurable{d.pending.length > 1 ? 's' : ''} : leur résultat arrive {d.window_days} jours après l'envoi. Elles ne sont pas comptées.
+            mesurable{d.pending.length > 1 ? 's' : ''} : leur résultat arrive à leur date de fin ({d.window_days} jours après l'envoi sans date). Elles ne sont pas comptées.
           </p>
         )}
       </Card>
@@ -269,7 +269,7 @@ export default function CampaignReportsPage() {
             </div>
             {d.settings.day < 16 && (
               <p className="mt-2 text-[11.5px] text-[#B45309]">
-                Avant le 16, les campagnes de la fin du mois n'ont pas encore leurs 15 jours : elles seront listées sans être comptées.
+                Avant le 16, les campagnes de la fin du mois ne sont souvent pas encore terminées : elles seront listées sans être comptées.
               </p>
             )}
           </Card>

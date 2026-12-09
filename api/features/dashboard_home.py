@@ -24,8 +24,8 @@ WHAT IS COUNTED, AND FROM WHERE
     they are:
 
     Impact FidClic  revenue from visits a FidClic feature brought in — a
-                    campaign, proximity push, offer or automation received in
-                    the 15 days before, or a filleul's visit. A plain scan is
+                    campaign, proximity push, offer or automation whose window
+                    is still open (its own dates, else 21 days), or a filleul's visit. A plain scan is
                     not counted (features/fidclic_impact.py). It is a floor,
                     not a claim about everything the programme caused.
     Objectif        the merchant's own number, set in Paramètres. Until they set
@@ -281,7 +281,7 @@ def overview(request: Request = None, days: int = Query(30, ge=1, le=P.MAX_DAYS)
 
     # ---- impact --------------------------------------------------------------
     # CA FidClic: only the visits a FidClic feature brought in — a campaign, a
-    # proximity push, an offer, an automation received in the 15 days before,
+    # proximity push, an offer, an automation whose window is still open,
     # or a filleul's (features/fidclic_impact.py). A plain scan is not counted.
     impact_now = tot.impact()
     impact_value, prev_impact = impact_now["revenue"], prev_tot.impact()["revenue"]

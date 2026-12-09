@@ -170,6 +170,10 @@ app.add_middleware(_DC.Middleware)
 # dashboard, the client's home store for their card, pass, scan and messages.
 from features import store_cards as _SC  # noqa: E402
 _SC.init(db)
+# When the new measuring rules started (services/measure_window, 2026-12-09):
+# written once by the first start, so yesterday's figures never move.
+from services import measure_window as _MWIN  # noqa: E402
+_MWIN.init(db)
 app.add_middleware(_SC.StoreMiddleware)
 # The AI meter's request context (features/ai_meter, 2026-11-01): which shop
 # and user a model call bills, read from the token only if a model is called.

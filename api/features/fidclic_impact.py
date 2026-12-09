@@ -11,7 +11,11 @@ counts when a FidClic feature brought the client in (user, 2026-10-02):
     Offres          an offer on the card: promotion, flash sale, Push Wallet,
                     personal card offer
     Automatisations anniversaire, relance des inactifs, « plus que N points »
-                    — any of those received in the WINDOW_DAYS before the visit.
+                    — any of those received before the visit, while its window
+                    was open: a campaign's own dates (offer end, event day,
+                    « Sur la carte jusqu'au »), an automation offer's validity
+                    (anniversaire), else WINDOW_DAYS (user, 2026-12-09:
+                    services/measure_window — it was a fixed 15 days).
 
 What is NOT counted: the messages FidClic sends *because* of a visit or a
 signup — « Récompense débloquée », « Plus que 2 visites », the Google review
@@ -20,7 +24,7 @@ them would turn their ordinary next visit into FidClic revenue. Nor the
 platform's own announcements (admin broadcast).
 
 One visit, one source: a filleul's visits are Parrainage; otherwise the latest
-message before the visit takes it (last touch). The total is a floor — FidClic
+message before the visit whose window is still open takes it (last touch). The total is a floor — FidClic
 surely brings back more than it can prove.
 
 ATTENDUS DE TOUTE FAÇON (user, 2026-10-25)
@@ -40,10 +44,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
+from services import measure_window as W
+
 _db = None
 _PARIS = ZoneInfo("Europe/Paris")
 
-WINDOW_DAYS = 15
+WINDOW_DAYS = W.NO_DURATION_DAYS     # a message with no date of its own; a campaign: until its end
 
 SOURCES: List[Tuple[str, str, str]] = [
     ("campagnes", "Campagnes", "blue"),
@@ -75,6 +81,7 @@ AUTOMATION_KINDS = AUTOMATIONS | {"automation", "push_wallet"}
 def init(db):
     global _db
     _db = db
+    W.init(db)
 
 
 def source_of(kind: Optional[str]) -> Optional[str]:
@@ -169,40 +176,65 @@ def _aware(value: Any) -> Optional[datetime]:
     return None
 
 
-def _messages(tid: str, ids: set, since: datetime, until: datetime) -> Dict[str, List[Tuple[datetime, str, bool, Dict[str, Any]]]]:
+Msg = Tuple[datetime, str, bool, Dict[str, Any], datetime]   # sent at, box, measured, what, window end
+
+
+def _messages(tid: str, ids: set, since: datetime, until: datetime) -> Dict[str, List[Msg]]:
     """Every counted message each of these clients received, oldest first —
-    with whether a groupe témoin measured it, and what it was (its kind, the
-    campaign or automation that sent it, its title: the detail names it)."""
-    out: Dict[str, List[Tuple[datetime, str, bool, Dict[str, Any]]]] = defaultdict(list)
+    with whether a groupe témoin measured it, what it was (its kind, the
+    campaign or automation that sent it, its title: the detail names it), and
+    when its window ends (services/measure_window)."""
+    out: Dict[str, List[Msg]] = defaultdict(list)
     rng = {"$gte": since, "$lte": until}
 
-    def add(cid, at, src, measured=False, ref=None):
+    def add(cid, at, src, measured=False, ref=None, end=None):
         t = _aware(at)
         if cid in ids and t and src:
-            out[cid].append((t, src, bool(measured), {**(ref or {}), "sent_at": t}))
+            # never more than MAX_DAYS after this message itself: the lookback
+            # above is MAX_DAYS, so a visit's source never depends on the
+            # period it is read in (a note older than its campaign, 2026-12-09)
+            end = min(end or W.message_end(t), t + W.longest_after(t))
+            out[cid].append((t, src, bool(measured), {**(ref or {}), "sent_at": t}, end))
 
     try:
         notes = list(_db.push_notifications.find({"tenant_id": tid, "sent_at": rng},
                                                  {"_id": 0, "customer_id": 1, "type": 1, "sent_at": 1,
                                                   "campaign_id": 1, "temoin": 1, "automation_id": 1, "title": 1,
-                                                  "scenario": 1, "trigger": 1, "timed": 1}))
+                                                  "scenario": 1, "trigger": 1, "timed": 1, "log_id": 1}))
     except Exception:
         notes = []
     # The campaigns a témoin measured, found by the ids the messages name —
     # not by when the campaign was sent: a message's answer must not depend on
     # the period it is read in (features/visit_days sums each day on its own).
+    camp_end: Dict[str, datetime] = {}
     try:
         named = sorted({m.get("campaign_id") for m in notes if m.get("campaign_id")})
-        measured_camps = set(_db.campaigns.distinct("id", {"tenant_id": tid, "id": {"$in": named},
-                                                          "holdout_ids.0": {"$exists": True}})) if named else set()
+        measured_camps = set()
+        for c in (_db.campaigns.find({"tenant_id": tid, "id": {"$in": named}},
+                                     {"_id": 0, "id": 1, "holdout_ids": 1, "sent_at": 1, "kind": 1, "offer": 1,
+                                      "event": 1, "defi": 1, "visible_until": 1}) if named else []):
+            if c.get("holdout_ids"):
+                measured_camps.add(c["id"])
+            if W.campaign_end(c):
+                camp_end[c["id"]] = W.campaign_end(c)
     except Exception:
         measured_camps = set()
+    # an automation's offer valid N days (anniversaire): its own window
+    try:
+        logs_of = sorted({m.get("log_id") for m in notes if m.get("log_id")})
+        offer_until = {g["id"]: g.get("offer_until") for g in _db.automation_log.find(
+            {"tenant_id": tid, "id": {"$in": logs_of}, "offer_until": {"$exists": True}},
+            {"_id": 0, "id": 1, "offer_until": 1})} if logs_of else {}
+    except Exception:
+        offer_until = {}
     autos = _automations(tid, {m.get("automation_id") for m in notes})
     for m in notes:
+        t = _aware(m.get("sent_at"))
+        end = camp_end.get(m.get("campaign_id")) or (W.message_end(t, offer_until.get(m.get("log_id"))) if t else None)
         add(m.get("customer_id"), m.get("sent_at"), _note_source(m, autos),
             m.get("temoin") or (m.get("campaign_id") in measured_camps),
             {"kind": m.get("type"), "campaign_id": m.get("campaign_id"),
-             "automation_id": m.get("automation_id"), "title": m.get("title")})
+             "automation_id": m.get("automation_id"), "title": m.get("title")}, end)
     try:
         # Push Wallet: automations too — a palier one answers a visit
         logs = list(_db.push_wallet_log.find({"tenant_id": tid, "sent_at": rng},
@@ -220,10 +252,12 @@ def _messages(tid: str, ids: set, since: datetime, until: datetime) -> Dict[str,
     try:
         # A campaign also names its recipients — older sends wrote no per-client row.
         for c in _db.campaigns.find({"tenant_id": tid, "sent_at": rng},
-                                    {"_id": 0, "id": 1, "name": 1, "recipient_ids": 1, "sent_at": 1, "holdout_ids": 1}):
+                                    {"_id": 0, "id": 1, "name": 1, "recipient_ids": 1, "sent_at": 1, "holdout_ids": 1,
+                                     "kind": 1, "offer": 1, "event": 1, "defi": 1, "visible_until": 1}):
+            end = W.campaign_end(c)
             for cid in c.get("recipient_ids") or []:
                 add(cid, c.get("sent_at"), "campagnes", bool(c.get("holdout_ids")),
-                    {"kind": "campaign", "campaign_id": c.get("id"), "title": c.get("name")})
+                    {"kind": "campaign", "campaign_id": c.get("id"), "title": c.get("name")}, end)
     except Exception:
         pass
     for v in out.values():
@@ -260,8 +294,10 @@ def _touch_by_visit(tid: str, rows: Iterable[Dict[str, Any]]) -> List[Tuple[Dict
     known = [t for t in times if t]
     if not ids or not known:
         return [(v, None, False, None) for v in rows]
-    window = timedelta(days=WINDOW_DAYS)
-    msgs = _messages(tid, ids, min(known) - window, max(known))
+    # the earliest message that can still credit these visits: 15 days back
+    # for the old ones, up to 90 for the new (services/measure_window) — an
+    # old period reads exactly what it read before, as fast
+    msgs = _messages(tid, ids, W.lookback(min(known)), max(known))
     parrains = _parrains(tid, ids)
     out = []
     for v, t in zip(rows, times):
@@ -272,11 +308,11 @@ def _touch_by_visit(tid: str, rows: Iterable[Dict[str, Any]]) -> List[Tuple[Dict
         src, measured, ref = None, False, None
         mine = msgs.get(cid)
         if mine and t:
-            # The latest message strictly before the visit, if recent enough.
+            # The latest message strictly before the visit whose window is still open.
             i = bisect_left(mine, (t,)) - 1
-            while i >= 0 and mine[i][0] >= t:
+            while i >= 0 and (mine[i][0] >= t or mine[i][4] < t):
                 i -= 1
-            if i >= 0 and t - mine[i][0] <= window:
+            if i >= 0:
                 src, measured, ref = mine[i][1], mine[i][2], mine[i][3]
         out.append((v, src, measured, ref))
     return out

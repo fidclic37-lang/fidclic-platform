@@ -9,7 +9,7 @@ import React, { useState } from 'react';
 export default function RecoLastResult({ r, className = '' }) {
   const t = r?.last_result?.text;
   if (!t) return null;
-  const won = (r.last_result.euros || 0) > 0;
+  const won = r.last_result.won ?? (r.last_result.euros || 0) > 0;
   return (
     <p data-testid="reco-last" className={`text-[11.5px] leading-snug ${won ? 'text-[#0F8B58]' : 'text-[#64748B]'} ${className}`}>{t}</p>
   );

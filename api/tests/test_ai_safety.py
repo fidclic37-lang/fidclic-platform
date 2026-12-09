@@ -48,6 +48,8 @@ def check(label, cond, show=None):
 def main():
     with contextlib.redirect_stdout(io.StringIO()):
         import server
+        from services import measure_window as _MWT  # noqa: E402 — the new rules from the start
+        _MWT._since = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)   # (the old ones: test_rules_since)
     import auth
     import httpx
     import features.wallet_passes as WP
@@ -82,52 +84,55 @@ def main():
                                  "last_visit_date": now - dt.timedelta(days=100)})
 
     # -------------------------------------------------------------------
-    print("P31 — le groupe témoin des petits envois (tableau de l'utilisateur)")
-    table = {0: 0, 1: 0, 2: 0, 3: 1, 4: 2, 5: 2, 6: 3, 7: 3, 8: 4, 10: 4, 15: 4, 19: 4, 20: 4, 26: 4,
-             27: 4, 33: 4, 34: 5, 40: 6, 100: 15, 1000: 150}
+    print("P31 — le groupe témoin des petits envois (user, 2026-12-09: 30 retenus au moins)")
+    table = {0: 0, 1: 0, 2: 0, 3: 0, 6: 0, 8: 0, 40: 0, 100: 0, 199: 0, 200: 30, 206: 30, 207: 31,
+             1000: 150}
     got = {n: T.hold_count(n) for n in table}
     check("hold_count follows the table at every edge", got == table, {n: (got[n], table[n]) for n in table if got[n] != table[n]})
-    check("never more than half, never the whole send", all(T.hold_count(n) <= n // 2 for n in range(0, 300)))
-    check("a negative or odd count holds nobody", T.hold_count(-3) == 0)
-    sent, held = T.split("t1", [{"id": f"p{i}"} for i in range(8)], "s8")
-    check("8 clients: 4 messaged, 4 témoin, nobody twice",
-          len(sent) == 4 and len(held) == 4 and not {c["id"] for c in sent} & {c["id"] for c in held})
-    check("2 clients: both messaged", T.split("t1", [{"id": "a"}, {"id": "b"}], "s2")[1] == [])
+    check("never more than 15 %, never the whole send", all(T.hold_count(n) <= n * 0.15 for n in range(0, 3000)))
+    check("a negative or odd count holds nobody", T.hold_count(-3) == 0 and T.hold_count("12") == 0)
+    check("8 clients: all messaged", T.split("t1", [{"id": f"p{i}"} for i in range(8)], "s8")[1] == [])
 
     r = http("POST", "/api/owner/campaigns/audience-preview", headers=H,
              json={"audience": {"mode": "custom", "customer_ids": [f"c{i:02d}" for i in range(6)]}})
-    check("the composer says 3 of 6 are kept out", r.status_code == 200 and r.json()["temoin"] == 3, r.json())
+    check("the composer says nobody of 6 is kept out", r.status_code == 200 and r.json()["temoin"] == 0, r.json())
     r = http("POST", "/api/owner/campaigns/compose", headers=H,
              json={"title": "Petit", "message": "Bonjour", "audience": {"mode": "custom",
                                                                        "customer_ids": [f"c{i:02d}" for i in range(6)]}})
     c = db.campaigns.find_one({"id": r.json().get("id")}) or {}
-    check("a send to 6: 3 messaged, 3 témoin (was: nobody held)",
-          r.status_code == 200 and len(c.get("recipient_ids") or []) == 3 and len(c.get("holdout_ids") or []) == 3, r.json())
-    # the audit's attack: one big send cut in sends of 6
+    check("a send to 6: all 6 messaged",
+          r.status_code == 200 and len(c.get("recipient_ids") or []) == 6 and not c.get("holdout_ids"), r.json())
+    # one big send cut in sends of 6: by design nobody is held (user, 2026-12-09) —
+    # it only takes the owner's own measure to « expected vs actual »
     tot = 0
     for k in range(5):
         ids = [f"c{i:02d}" for i in range(6 * k, 6 * k + 6)]
         r = http("POST", "/api/owner/campaigns/send-to-group", headers=H,
                  json={"customer_ids": ids, "name": f"Lot {k}", "content": "Bonjour"})
         tot += int(r.json().get("temoin") or 0)
-    check("5 sends of 6 clients: the témoin is still drawn (15 in all)", tot == 15, tot)
+    check("5 sends of 6 clients: nobody held", tot == 0, tot)
     s = http("GET", "/api/owner/temoin", headers=H).json()
-    check("Paramètres gets the minimum too (4)", s.get("min_hold_send") == 4, s)
+    check("Paramètres gets the rule (30 retenus, 7 jours)", s.get("min_hold") == 30 and s.get("min_window_days") == 7
+          and "min_hold_send" not in s, s)
 
     # -------------------------------------------------------------------
     print("P25 — « template: client » ne contourne plus le témoin")
-    people = [{"id": f"p{i}"} for i in range(100)]
-    check("a group send labelled « client » keeps its 15 témoin", len(T.split("t1", people, "x", "client")[1]) == 15)
-    check("… and « brain » too", len(T.split("t1", people, "x", "brain")[1]) == 15)
+    people = [{"id": f"p{i}"} for i in range(300)]
+    check("a group send labelled « client » keeps its 45 témoin", len(T.split("t1", people, "x", "client")[1]) == 45)
+    check("… and « brain » too", len(T.split("t1", people, "x", "brain")[1]) == 45)
     check("one client (« Contacter », profil): still never", T.split("t1", people[:1], "x", "client")[1] == [])
+    extra = [{"id": f"z{i:03d}", "tenant_id": "t1", "name": f"Z {i}", "visits": 2, "barcode_id": f"Z{i}",
+              "created_at": now - dt.timedelta(days=200)} for i in range(200)]
+    db.customers.insert_many([dict(x) for x in extra])          # 240 clients: big enough for a témoin
     r = http("POST", "/api/owner/campaigns/compose", headers=H,
              json={"title": "Tous", "message": "Bonjour", "audience": {"mode": "all"}, "template": "client"})
     c = db.campaigns.find_one({"id": r.json().get("id")}) or {}
-    check("the composer, everyone, template « client »: 6 témoin of 40",
-          r.status_code == 200 and len(c.get("holdout_ids") or []) == 6, r.json())
+    check("the composer, everyone, template « client »: 36 témoin of 240",
+          r.status_code == 200 and len(c.get("holdout_ids") or []) == 36, r.json())
     p = http("POST", "/api/owner/campaigns/audience-preview", headers=H,
              json={"audience": {"mode": "all"}, "template": "client"}).json()
-    check("… and the preview says so", p.get("temoin") == 6, p)
+    check("… and the preview says so", p.get("temoin") == 36, p)
+    db.customers.delete_many({"id": {"$in": [x["id"] for x in extra]}})
     r = http("POST", "/api/owner/campaigns/compose", headers=H,
              json={"title": "Pour vous", "message": "Bonjour", "customer_ids": ["c01"], "template": "client"})
     check("« Contacter » one client: sent, no témoin", r.json().get("audience") == 1

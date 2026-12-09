@@ -10,7 +10,7 @@ one day learn from (fine-tuning, distillation).
                words kept beside the IA's) · rejected (Autopilot « Passer »)
                · abandoned (never sent in 7 days) · expired (Autopilot)
     feedback   the Copilote's 👍 / 👎, a reason, a note
-    outcome    the groupe témoin's answer for the campaign it became (15 days)
+    outcome    the groupe témoin's answer for the campaign it became (its own window)
     label      good / bad / None — what the export trains on
 
 The prompt (compressed) and the system prompt (once, by hash) are kept, so

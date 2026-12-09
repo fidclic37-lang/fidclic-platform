@@ -1,8 +1,10 @@
 """
 Groupe témoin (user, 2026-10-25): 15 % of each group campaign / relance
-automation, drawn at random per send, get nothing; 15 days later both groups
-are compared — « +X € grâce à FidClic ». Never one client, never anniversaire
-/ récompense / bienvenue; switchable in Paramètres; counts only, no names.
+automation, drawn at random per send, get nothing; at the end of the campaign
+both groups are compared — « +X € grâce à FidClic ». Never one client, never
+anniversaire / récompense / bienvenue; switchable in Paramètres; counts only,
+no names. Since 2026-12-09 only from 30 held (≈ 200 clients) and a week or
+more (test_temoin_gate.py has those rules).
 
 Run: cd api && /usr/local/bin/python3 tests/test_temoin.py
 """
@@ -37,6 +39,8 @@ def check(label, cond, show=None):
 def main():
     with contextlib.redirect_stdout(io.StringIO()):
         import server
+        from services import measure_window as _MWT  # noqa: E402 — the new rules from the start
+        _MWT._since = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)   # (the old ones: test_rules_since)
     import auth
     import httpx
     import features.wallet_passes as WP
@@ -68,28 +72,34 @@ def main():
                           {"email": "boss@fidclic.com", "role": "super_admin", "first_name": "B"}])
     tok = lambda e, r, t="t1": {"Authorization": "Bearer " + auth.create_access_token({"sub": e, "role": r, "tenant_id": t})}  # noqa: E731
     H, MGR, BOSS = tok("o@x.fr", "business_owner"), tok("m@x.fr", "manager"), tok("boss@fidclic.com", "super_admin", None)
-    for i in range(40):
+    for i in range(260):
         db.customers.insert_one({"id": f"c{i:02d}", "tenant_id": "t1", "name": f"Client {i}", "visits": 2,
                                  "created_at": now - dt.timedelta(days=200), "barcode_id": f"B{i}",
                                  "last_visit_date": now - dt.timedelta(days=100)})
 
     print("Le tirage")
     people = [{"id": f"p{i}"} for i in range(100)]
+    people = [{"id": f"p{i}"} for i in range(200)]
     sent, held = T.split("t1", people, "seed-a")
-    check("100 clients: 85 messaged, 15 témoin, nobody twice",
-          len(sent) == 85 and len(held) == 15 and not {c["id"] for c in sent} & {c["id"] for c in held})
+    check("200 clients: 170 messaged, 30 témoin, nobody twice",
+          len(sent) == 170 and len(held) == 30 and not {c["id"] for c in sent} & {c["id"] for c in held})
     check("the same send draws the same témoin", [c["id"] for c in T.split("t1", people, "seed-a")[1]]
           == [c["id"] for c in held])
     check("another send, another draw", {c["id"] for c in T.split("t1", people, "seed-b")[1]} != {c["id"] for c in held})
-    # small sends (user, 2026-10-29): at least 4, never more than half, nobody under 3
-    check("6 clients: 3 held (min 4, at most half)", len(T.split("t1", people[:6], "x")[1]) == 3)
-    check("2 clients: nobody held", T.split("t1", people[:2], "x")[1] == [])
+    people = people[:100]
+    # 100 is under 200 (user, 2026-12-09): nobody; 15 % from 200
+    big = [{"id": f"p{i}"} for i in range(300)]
+    check("100 clients: nobody held (15 < 30)", T.split("t1", people, "x")[1] == [])
+    check("300 clients: 255 messaged, 45 témoin, nobody twice",
+          len(T.split("t1", big, "seed-a")[1]) == 45
+          and not {c["id"] for c in T.split("t1", big, "seed-a")[0]} & {c["id"] for c in T.split("t1", big, "seed-a")[1]})
+    check("6 clients: nobody held", T.split("t1", people[:6], "x")[1] == [])
     check("one client (« Contacter », profil): never", T.split("t1", people[:1], "x", "client")[1] == []
           and T.split("t1", people[:1], "x", "brain")[1] == [])
 
     print("Une campagne")
     r = http("POST", "/api/owner/campaigns/audience-preview", headers=H, json={"audience": {"mode": "all"}})
-    check("the composer is told: 6 of 40 kept out", r.json()["count"] == 40 and r.json()["temoin"] == 6
+    check("the composer is told: 39 of 260 kept out", r.json()["count"] == 260 and r.json()["temoin"] == 39
           and r.json()["temoin_share"] == 15, r.json())
     one = http("POST", "/api/owner/campaigns/audience-preview", headers=H,
                json={"audience": {"mode": "custom", "customer_ids": ["c01"]}, "template": "client"}).json()
@@ -97,11 +107,11 @@ def main():
     r = http("POST", "/api/owner/campaigns/compose", headers=H,
              json={"title": "Une attention", "message": "Bonjour {prénom}", "audience": {"mode": "all"}})
     c = db.campaigns.find_one({"id": r.json()["id"]})
-    check("sent to 34, the 6 others are its témoin", r.status_code == 200 and r.json()["audience"] == 34
-          and r.json()["temoin"] == 6 and len(c["recipient_ids"]) == 34 and len(c["holdout_ids"]) == 6, r.json())
+    check("sent to 221, the 39 others are its témoin", r.status_code == 200 and r.json()["audience"] == 221
+          and r.json()["temoin"] == 39 and len(c["recipient_ids"]) == 221 and len(c["holdout_ids"]) == 39, r.json())
     fed = set(db.push_notifications.distinct("customer_id", {"campaign_id": c["id"]}))
     check("the témoin gets no card message and no push",
-          not fed & set(c["holdout_ids"]) and not {p[0] for p in pushed} & set(c["holdout_ids"]) and len(fed) == 34)
+          not fed & set(c["holdout_ids"]) and not {p[0] for p in pushed} & set(c["holdout_ids"]) and len(fed) == 221)
     r = http("POST", "/api/owner/campaigns/compose", headers=H,
              json={"title": "Pour vous", "message": "Bonjour", "customer_ids": ["c01"], "template": "client"})
     check("« Contacter » one client: sent, no témoin", r.json()["audience"] == 1
@@ -112,8 +122,8 @@ def main():
     planned = db.campaigns.find_one({"id": r.json()["id"]})
     pushed.clear()
     CPG.run_due(now + dt.timedelta(days=2, minutes=1))
-    check("a scheduled one leaves without its témoin", len(planned["holdout_ids"]) == 6
-          and not {p[0] for p in pushed} & set(planned["holdout_ids"]) and len(pushed) == 34)
+    check("a scheduled one leaves without its témoin", len(planned["holdout_ids"]) == 39
+          and not {p[0] for p in pushed} & set(planned["holdout_ids"]) and len(pushed) == 221)
 
     print("Clients › « Contacter (N) » et les anciennes campagnes récurrentes")
     pushed.clear()
@@ -121,8 +131,15 @@ def main():
     r = http("POST", "/api/owner/campaigns/send-to-group", headers=H,
              json={"customer_ids": ids20, "name": "Coucou", "content": "Bonjour"})
     g = db.campaigns.find_one({"id": r.json()["id"]})
-    check("« Contacter (20) »: 16 messaged, 4 témoin (the minimum)", r.json()["temoin"] == 4 and len(g["recipient_ids"]) == 16
-          and len(g["holdout_ids"]) == 4 and not {p[0] for p in pushed} & set(g["holdout_ids"])
+    check("« Contacter (20) »: all 20 messaged (under 200, user 2026-12-09)", r.json()["temoin"] == 0
+          and len(g["recipient_ids"]) == 20 and not g.get("holdout_ids"), r.json())
+    ids220 = [f"c{i:02d}" for i in range(220)]
+    pushed.clear()
+    r = http("POST", "/api/owner/campaigns/send-to-group", headers=H,
+             json={"customer_ids": ids220, "name": "Coucou", "content": "Bonjour"})
+    g = db.campaigns.find_one({"id": r.json()["id"]})
+    check("« Contacter (220) »: 187 messaged, 33 témoin", r.json()["temoin"] == 33 and len(g["recipient_ids"]) == 187
+          and len(g["holdout_ids"]) == 33 and not {p[0] for p in pushed} & set(g["holdout_ids"])
           and not db.push_notifications.find_one({"campaign_id": g["id"], "customer_id": {"$in": g["holdout_ids"]}}), r.json())
     r = http("POST", "/api/owner/campaigns/send-to-group", headers=H,
              json={"customer_ids": ["c01", "c02"], "name": "Coucou", "content": "Bonjour"})
@@ -132,13 +149,13 @@ def main():
                                                        list(db.customers.find({"tenant_id": "t1"}, {"_id": 0})),
                                                        trigger_type="scheduled")
     oc = db.campaigns.find_one({"id": old_style["id"]})
-    check("an old recurring campaign keeps its 15 % out too", len(oc["holdout_ids"]) == 6 and len(oc["recipient_ids"]) == 34
+    check("an old recurring campaign keeps its 15 % out too", len(oc["holdout_ids"]) == 39 and len(oc["recipient_ids"]) == 221
           and not {p[0] for p in pushed} & set(oc["holdout_ids"]))
 
     print("Ce qu'elle a rapporté")
     sent_ids = [f"s{i}" for i in range(85)]
     hold_ids = [f"h{i}" for i in range(15)]
-    at = now - dt.timedelta(days=20)
+    at = now - dt.timedelta(days=25)          # no date of its own: 21 days, over
     for i, cid in enumerate(sent_ids + hold_ids):
         db.customers.insert_one({"id": cid, "tenant_id": "t1", "name": cid, "visits": 3, "created_at": now - dt.timedelta(days=300)})
     for i, cid in enumerate(sent_ids):       # 40 % came back, 20 € each
@@ -155,21 +172,22 @@ def main():
                              "kind": "info", "sent_at": at, "created_at": at, "recipient_ids": sent_ids,
                              "holdout_ids": hold_ids, "channels": {"push": True, "wallet": False}})
     m = T.measure("t1", T._rows_campaign(db.campaigns.find_one({"id": "old"})), now)
-    check("40 % back among the messaged, 20 % in the témoin: +20 points",
-          m["sent"]["rate"] == 40.0 and m["temoin"]["rate"] == 20.0 and m["points"] == 20.0, m)
-    check("+340 € grâce à FidClic ((8 € − 4 €) × 85), about 17 more clients",
-          m["extra_revenue"] == 340.0 and m["extra_clients"] == 17, m)
-    check("15 témoin clients: said not to be enough yet", not m["enough"])
+    check("40 % back among the messaged, 20 % in the témoin",
+          m["sent"]["rate"] == 40.0 and m["temoin"]["rate"] == 20.0, m)
+    # 15 témoin (an old small send): under 30, so expected vs actual (user,
+    # 2026-12-09) — nobody had come before, so all 34 back are « more »
+    check("15 témoin clients: expected vs actual, +34 clients, +680 €",
+          not m["enough"] and m["method"] == "attendus" and m["extra_clients"] == 34 and m["extra_revenue"] == 680.0, m)
     d = http("GET", "/api/owner/campaigns/old/detail", headers=H).json()
     tb = d["stats"]["temoin"]
     check("the campaign's detail: both groups and the figure", tb["counts"] == {"sent": 85, "temoin": 15}
-          and tb["extra_revenue"] == 340.0, tb)
+          and tb["extra_revenue"] == 680.0, tb)
     # user, 2026-10-26: the name list holds everyone targeted, the témoin mixed in, never marked
     check("… the témoin never singled out: no list of it, its names only mixed with the others'",
           "holdout_ids" not in str(d) and d.get("recipients_targeted") is True
           and all(set(p) == {"id", "name", "barcode_id"} for p in d["recipients_list"]))
     fresh = T.campaign_block("t1", c, now)
-    check("a send still inside its 15 days: in progress, no figure", fresh["pending"] == 40 and fresh["sent"]["n"] == 0
+    check("a send still inside its window: in progress, no figure", fresh["pending"] == 260 and fresh["sent"]["n"] == 0
           and fresh["extra_revenue"] is None, fresh)
 
     print("Automatisations de relance")

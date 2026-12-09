@@ -154,7 +154,7 @@ export default function ImpactDetail({ from = 'home', params, initial = {}, onCl
         ))}
       </div>
       <p className="mt-3 text-[11.5px] text-[#94A3B8]">
-        Une visite compte si le client est venu dans les {d?.window_days || 15} jours après un message FidClic (le plus récent l'emporte), ou s'il est venu par parrainage.
+        Une visite compte si le client est venu pendant un message FidClic : jusqu'à la date de fin de sa campagne ou de son offre, {d?.window_days || 21} jours s'il n'en a pas (le plus récent l'emporte), ou s'il est venu par parrainage.
       </p>
     </section>
   );

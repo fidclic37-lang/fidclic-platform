@@ -72,7 +72,7 @@ export function ResultModal({ id, onClose }) {
             <>
               {!r.mature && (
                 <p className="mb-3 flex items-start gap-2 rounded-xl bg-[#EEF2F8] px-3 py-2 text-[12px] text-[#475569]">
-                  <Clock size={13} className="mt-px shrink-0" /> En cours : jour {r.day} sur {d.window_days}. Les chiffres bougeront jusqu'au bout.
+                  <Clock size={13} className="mt-px shrink-0" /> En cours : jour {r.day} sur {r.window_days ?? d.window_days}. Les chiffres bougeront jusqu'au bout.
                 </p>
               )}
               <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
@@ -104,7 +104,7 @@ export function ResultModal({ id, onClose }) {
               </ul>
               <p className="mt-4 flex items-start gap-1.5 text-[11px] leading-snug text-[#94A3B8]">
                 <Info size={12} className="mt-px shrink-0" />
-                « Attendus » : les clients qui seraient venus de toute façon dans les {d.window_days} jours, d'après leurs
+                « Attendus » : les clients qui seraient venus de toute façon pendant la campagne (jusqu'à sa date de fin, {d.window_days} jours sans date), d'après leurs
                 habitudes des 6 derniers mois. « ça marche / ça freine » n'apparaît que quand vos campagnes l'ont montré.
               </p>
             </>
@@ -190,7 +190,7 @@ export function LearningPanel() {
       ) : (
         <p className="rounded-xl bg-[#F5F8FE] px-3 py-3 text-[12.5px] leading-snug text-[#475569]">
           Pas encore assez de données. FidClic compare vos campagnes entre elles : il en faut au moins {d.needs} de
-          chaque sorte (par exemple 3 avec un cadeau et 3 avec une remise), mesurées sur {d.window_days} jours,
+          chaque sorte (par exemple 3 avec un cadeau et 3 avec une remise), chacune mesurée jusqu'à sa date de fin,
           avant de vous dire ce qui marche — pour ne jamais vous conseiller sur un coup de chance.
         </p>
       )}

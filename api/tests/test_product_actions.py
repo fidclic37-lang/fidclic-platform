@@ -45,6 +45,8 @@ def check(label, cond, show=None):
 def main():
     with contextlib.redirect_stdout(io.StringIO()):
         import server
+        from services import measure_window as _MWT  # noqa: E402 — the new rules from the start
+        _MWT._since = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)   # (the old ones: test_rules_since)
     import auth
     import httpx
     from features import product_return as PR
@@ -335,7 +337,7 @@ def main():
     print("\nLe test avec groupe témoin, sur la carte du produit")
     sent = [f"t{i}" for i in range(10)]
     held = [f"h{i}" for i in range(4)]
-    at = NOW - dt.timedelta(days=20)
+    at = NOW - dt.timedelta(days=25)               # no date of its own: 21 days, over
     db.campaigns.insert_one({"id": "k1", "tenant_id": "s", "status": "sent", "template": f"pr:os:{REF_SOIN}",
                              "sent_at": at, "recipient_ids": sent, "holdout_ids": held})
     db.visits.insert_many([{"id": f"tv{i}", "tenant_id": "s", "customer_id": c, "amount_paid": 20, "items": [],
@@ -348,10 +350,10 @@ def main():
     r = http("GET", "/api/owner/analyses/produits-retour", O)
     cards = {p["name"]: p for p in r.json()["views"]["first"]["products"]}
     t = cards["Soin visage"].get("test") or {}
-    check("15 days over: « 50 % revenus vs 25 % témoin »", t.get("ready") and t.get("rate") == 50.0 and t.get("temoin_rate") == 25.0, t)
+    check("its window over: « 50 % revenus vs 25 % témoin »", t.get("ready") and t.get("rate") == 50.0 and t.get("temoin_rate") == 25.0, t)
     check("…said to be on few clients (under 30 témoin)", t.get("enough") is False, t)
     t = cards["Coupe"].get("test") or {}
-    check("a test still running: its result date", t.get("ready") is False and t.get("ready_on", "").startswith("2026-11-07"), t)
+    check("a test still running: its result date", t.get("ready") is False and t.get("ready_on", "").startswith("2026-11-13"), t)   # sent 5 days ago + 21
     check("another shop's campaign is never read", cards["Soin visage"]["test"].get("campaign") in (None, "k1"))
     acts = r.json().get("actions") or {}
     check("the page is told the actions (counts only)",

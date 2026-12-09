@@ -1,29 +1,50 @@
 import React, { useState } from 'react';
 import { FlaskConical, ChevronDown } from 'lucide-react';
+import { leadsWithEuros } from '../lib/temoin';
 
 /**
  * Groupe témoin (user, 2026-10-25): what one send — or one relance automation,
- * or the period on Analyses — really brought in. The messaged clients'
- * return and spend against the témoin's, 15 days after each message; only the
- * counts, never the témoin's names. `t` is features/temoin.py's figures.
+ * or the period on Analyses — really brought in. `t` is features/temoin.py's
+ * figures; only the counts, never the témoin's names.
+ *
+ * 2026-12-09 (user): measured over the campaign's own dates (21 days without
+ * one); ALWAYS a number — under 30 témoin clients it is expected vs actual
+ * (« ≈ »), never « pas encore assez de données »; under 100 € the clients lead
+ * and the € sits in « Comment c'est calculé ? ».
  */
 const nf = (n) => new Intl.NumberFormat('fr-FR').format(Math.round(n || 0));
 const eur = (n) => new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(n || 0);
 const pct = (n) => `${String(n ?? 0).replace('.', ',')} %`;
 const day = (iso) => (iso ? new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' }) : '');
 
+export const hasResult = (t) => t?.extra_clients !== null && t?.extra_clients !== undefined;
+
+/** The headline: « +680 € grâce à FidClic », « +8 clients revenus grâce à FidClic »,
+ * « ≈ » when it comes from habits, « ≈ 0 » when nothing showed. */
+export function upliftText(t) {
+  const about = t.method === 'attendus' ? '≈ ' : '';
+  // from 100 € the € leads, whatever the clients (fewer came but spent more);
+  // under it the clients — a shop that types no amounts (0 €) still shows them
+  // (user, 2026-12-09); nothing either way: « ≈ 0 »
+  if (leadsWithEuros(t)) return `${about}+${eur(t.extra_revenue)} grâce à FidClic`;
+  if ((t.extra_clients || 0) <= 0) return '≈ 0 client de plus pour l\'instant';
+  return `${about}+${nf(t.extra_clients)} client${t.extra_clients > 1 ? 's' : ''} revenu${t.extra_clients > 1 ? 's' : ''} grâce à FidClic`;
+}
+
 export function Uplift({ t, big = false }) {
-  if (!t || !t.sent?.n || !t.temoin?.n) return null;
-  const up = (t.extra_revenue || 0) > 0;
+  if (!hasResult(t)) return null;
+  const up = leadsWithEuros(t) || (t.extra_clients || 0) > 0;
   return (
     <p className={`${big ? 'text-[24px]' : 'text-[19px]'} font-extrabold leading-tight ${up ? 'text-[#059669]' : 'text-[#475569]'}`} data-testid="uplift">
-      {up ? `+${eur(t.extra_revenue)} grâce à FidClic` : 'Pas d\'effet mesuré pour l\'instant'}
+      {upliftText(t)}
     </p>
   );
 }
 
 export function HowItWorks({ t }) {
   const [open, setOpen] = useState(false);
+  const share = t?.share || 15;
+  const free = t?.no_duration_days || 21;
   return (
     <div className="mt-2">
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
@@ -32,13 +53,19 @@ export function HowItWorks({ t }) {
       </button>
       {open && (
         <div className="mt-2 space-y-1.5 rounded-xl bg-white p-3 text-[13px] leading-snug text-[#334155]" data-testid="temoin-how">
-          <p>À chaque campagne groupée et à chaque relance automatique, <b>{t?.share || 15} % des clients</b>, tirés au hasard,
-            ne reçoivent pas le message : c'est le <b>groupe témoin</b>. Un nouveau tirage à chaque envoi, personne n'est mis de côté pour de bon.</p>
-          <p>{t?.window_days || 15} jours après, on compare : combien sont revenus et combien ils ont dépensé, d'un côté les clients
-            qui ont reçu le message, de l'autre le groupe témoin. Les clients qui seraient venus de toute façon sont dans les deux groupes : ils s'annulent.</p>
-          {t?.sent?.n > 0 && t?.temoin?.n > 0 && (
+          <p>Une campagne est mesurée <b>pendant sa durée</b>, jusqu'à sa date de fin ({free} jours pour un message sans date).</p>
+          <p>Pour une campagne d'<b>au moins 7 jours</b> envoyée à <b>au moins 200 clients</b>, {share} % d'entre eux, tirés au hasard,
+            ne reçoivent pas le message : c'est le <b>groupe témoin</b>. À la fin, on compare ce qu'ont dépensé ceux qui ont reçu le message
+            et ceux du groupe témoin. Les clients qui seraient venus de toute façon sont dans les deux groupes : ils s'annulent.</p>
+          <p>Pour un envoi plus petit ou plus court, tout le monde reçoit le message, et on compare les clients revenus à ceux que
+            leurs habitudes annonçaient (« ≈ » : une estimation, moins précise que le groupe témoin).</p>
+          {hasResult(t) && t.method === 'temoin' && t.sent?.n > 0 && t.temoin?.n > 0 && (
             <p>Ici : ({eur(t.sent.per_client)} − {eur(t.temoin.per_client)}) par client × {nf(t.sent.n)} clients
-              = <b>{eur(t.extra_revenue)}</b>.</p>
+              = <b>{eur(t.extra_revenue)}</b>, soit environ {nf(Math.max(0, t.extra_clients))} client{t.extra_clients > 1 ? 's' : ''} de plus.</p>
+          )}
+          {hasResult(t) && t.method === 'attendus' && t.sent?.n > 0 && (
+            <p>Ici : {nf(t.sent.came)} clients revenus sur {nf(t.sent.n)}, leurs habitudes en annonçaient {String(t.expected_clients ?? 0).replace('.', ',')} :
+              {' '}<b>{nf(t.extra_clients)} client{Math.abs(t.extra_clients) > 1 ? 's' : ''}</b> de plus, soit <b>{eur(t.extra_revenue)}</b>.</p>
           )}
           <p>Jamais de groupe témoin pour un anniversaire, une récompense, un message de bienvenue ou un message à un seul client.
             Réglage : Paramètres › Notifications.</p>
@@ -51,7 +78,7 @@ export function HowItWorks({ t }) {
 export default function TemoinResult({ t, what = 'cet envoi' }) {
   if (!t) return null;
   const c = t.counts || { sent: t.sent?.n, temoin: t.temoin?.n };
-  const measured = t.sent?.n > 0 && t.temoin?.n > 0;
+  const ready = hasResult(t);
   return (
     <div className="rounded-2xl border border-[#E9E3FF] bg-[#F8F6FF] p-4" data-testid="temoin-result">
       <p className="flex items-center gap-2 text-[14.5px] font-bold text-[#0B1C3F]">
@@ -61,7 +88,7 @@ export default function TemoinResult({ t, what = 'cet envoi' }) {
         {nf(c.sent)} client{c.sent > 1 ? 's' : ''} ont reçu le message · {nf(c.temoin)} en groupe témoin
         ({t.share || 15} %, tirés au hasard, sans message)
       </p>
-      {measured ? (
+      {ready ? (
         <>
           <div className="mt-3"><Uplift t={t} /></div>
           <div className="mt-2 grid grid-cols-2 gap-2 text-[13px]">
@@ -70,22 +97,26 @@ export default function TemoinResult({ t, what = 'cet envoi' }) {
               <p className="font-bold text-[#0B1C3F]">{pct(t.sent.rate)} revenus</p>
               <p className="text-[#64748B]">{eur(t.sent.per_client)} par client</p>
             </div>
-            <div className="rounded-xl bg-white p-2.5">
-              <p className="text-[#64748B]">Groupe témoin</p>
-              <p className="font-bold text-[#0B1C3F]">{pct(t.temoin.rate)} revenus</p>
-              <p className="text-[#64748B]">{eur(t.temoin.per_client)} par client</p>
-            </div>
+            {t.method === 'attendus' ? (
+              <div className="rounded-xl bg-white p-2.5">
+                <p className="text-[#64748B]">D'après leurs habitudes</p>
+                <p className="font-bold text-[#0B1C3F]">{String(t.expected_clients ?? 0).replace('.', ',')} attendus</p>
+                <p className="text-[#64748B]">sans le message</p>
+              </div>
+            ) : (
+              <div className="rounded-xl bg-white p-2.5">
+                <p className="text-[#64748B]">Groupe témoin</p>
+                <p className="font-bold text-[#0B1C3F]">{pct(t.temoin.rate)} revenus</p>
+                <p className="text-[#64748B]">{eur(t.temoin.per_client)} par client</p>
+              </div>
+            )}
           </div>
-          {!t.enough && (
-            <p className="mt-2 text-[12.5px] text-[#92400E]">Indicatif : {nf(t.temoin.n)} client{t.temoin.n > 1 ? 's' : ''} témoin{t.temoin.n > 1 ? 's' : ''} seulement,
-              il en faut {t.min_hold || 30} pour conclure.</p>
-          )}
-          {t.pending > 0 && <p className="mt-1 text-[12.5px] text-[#64748B]">{nf(t.pending)} message{t.pending > 1 ? 's' : ''} de moins de {t.window_days} jours, encore en mesure.</p>}
+          {t.pending > 0 && <p className="mt-1 text-[12.5px] text-[#64748B]">{nf(t.pending)} message{t.pending > 1 ? 's' : ''} dont la campagne n'est pas finie : comptés à sa fin.</p>}
         </>
       ) : (
         <p className="mt-2 text-[13px] text-[#475569]">
-          Résultat {t.ready_on ? `le ${day(t.ready_on)}` : `${t.window_days || 15} jours après chaque message`} : on comparera alors les visites
-          des deux groupes pour mesurer ce que {what} vous a vraiment rapporté.
+          Résultat {t.ready_on ? `le ${day(t.ready_on)}, à la fin de la campagne` : 'à la fin de chaque campagne'} : on comparera alors
+          les visites des deux groupes pour mesurer ce que {what} vous a vraiment rapporté.
         </p>
       )}
       <HowItWorks t={t} />
