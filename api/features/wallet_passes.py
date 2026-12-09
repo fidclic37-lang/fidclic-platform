@@ -90,6 +90,16 @@ def init(db):
         _db.img_cache.create_index("at", expireAfterSeconds=30 * 24 * 3600)
     except Exception:
         pass
+    # Load lab 2026-12-08, read in full each time: the push history pruned by
+    # date after every push and counted per shop, the devices counted per shop,
+    # the Google cards found by number.
+    try:
+        _db.pass_push_log.create_index([("sent_at", 1)])
+        _db.pass_push_log.create_index([("tenant_id", 1), ("sent_at", -1)])
+        _db.pass_registrations.create_index([("tenant_id", 1)])
+        _db.google_wallet_objects.create_index([("serial", 1)])
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------

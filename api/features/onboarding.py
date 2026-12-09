@@ -63,6 +63,7 @@ def init(db):
     _db = db
     try:
         _db.tenants.create_index([("subscription_status", 1), ("trial_ends_at", 1)])
+        _db.tenants.create_index([("id", 1)])        # ~400 lookups by id; none was indexed (load lab 2026-12-08)
         _db.users.create_index([("must_accept_terms", 1)], sparse=True)
     except Exception:
         pass
