@@ -113,7 +113,7 @@ export default function CalculsPage() {
 
       {error && <p className="text-[13px] text-[#B91C1C]">La liste n'a pas pu être chargée. Rechargez la page.</p>}
       {!pages && !error && <p className="flex items-center gap-2 text-[13px] text-[#64748B]"><Loader2 size={15} className="animate-spin" /> Chargement…</p>}
-      {pages && shown.length === 0 && <p className="text-[13px] text-[#64748B]">Aucun chiffre ne correspond à « {query} ».</p>}
+      {pages && shown.length === 0 && <p className="text-[13px] text-[#64748B]">{query.trim() ? `Aucun chiffre ne correspond à « ${query} ».` : "Les pages ouvertes à votre accès n'affichent pas de chiffres."}</p>}
 
       <div className="grid items-start gap-4 xl:grid-cols-2" data-total={total}>
         {shown.map((p) => (

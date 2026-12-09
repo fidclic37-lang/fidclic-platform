@@ -2,9 +2,7 @@
  * Every figure explained (user, 2026-12-09: the Copilote gave « 28 visites »
  * and could not say how it had counted them): Aide › « Comment c'est
  * calculé », with the shop's own numbers; the Copilote answers the question
- * itself and opens that page. No language model locally: the answer tested
- * here is the one the owner gets when it dodges or is down. Local server,
- * demo shop only.
+ * itself and opens that page. Local server, demo shop only.
  */
 import { test, expect } from '@playwright/test';
 
@@ -62,6 +60,20 @@ test.describe('Copilote', () => {
     const mean = (live.chez_vous.at(-1) || '').match(/= ([\d,]+) visites/);
     expect(mean, 'the demo shop has a usual day').toBeTruthy();
     const shown = Math.round(Number(mean[1].replace(',', '.')));
+    // The demo plan allows 5 questions a day, shared by every file here: the
+    // answer is played back with the shop's real calculation (the server's own
+    // answer is tested in api/tests/test_copilot_calculs.py).
+    await page.route('**/api/owner/copilot/chat', (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      return route.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify({
+          reply: `« ${live.nom} » : ${live.regle}\n\nChez vous :\n${live.chez_vous.map((x) => `• ${x}`).join('\n')}`,
+          source: 'model', sources: [],
+          actions: [{ label: "Comment c'est calculé", kind: 'navigate', to: '/dashboard/aide/calculs?c=frequentation' }],
+        }),
+      });
+    });
     await page.goto('/dashboard/ai-assistant');
     const box = page.getByPlaceholder(/question|Posez|Écrivez/i).first();
     await box.fill(`how did u count ${shown} visits as average of weekends`);

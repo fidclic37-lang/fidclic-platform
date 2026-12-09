@@ -197,7 +197,7 @@ def main():
               "28 visites, d'où ça sort ?", "kaise calculate kiya ye", "how is this calculated?", "comment avez-vous obtenu 254 visites ?",
               "pourquoi 28 ?", "c'est quoi le CA FidClic ?", "explique-moi le panier moyen", "what does retention mean",
               "sur quelle base ?", "28 kahan se aaya", "comment est calculé le chiffre d'affaires", "Where does 28 come from?",
-              "montre-moi le calcul", "comment tu arrives à 28 visites"):
+              "montre-moi le calcul", "d'où viennent mes 254 visites ?", "comment tu arrives à 28 visites"):
         check(f"« {q} » → yes", C.asks_how(q))
     for q in ("comment créer une campagne ?", "combien de visites ce mois ?", "comment ajouter un produit", "how do I add a client",
               "relance les inactifs", "bonjour", "et ce mois ?", "comment faire revenir mes clients ?", "quel est mon panier moyen ?",
@@ -269,6 +269,8 @@ def main():
     reply["v"] = dodge
     r = ask("comment tu as calculé ça ?")
     check("« comment tu as calculé ça ? » : the figure of the last answer", shown in r["reply"] and "pas le détail" not in r["reply"], r["reply"])
+    check("a number nobody gave → no guess from the last answer",
+          C.explain("comment est calculé 98765 ?", C.Ctx(OT, None, S.resolve(OT, None), now), before="Vos clients inactifs : 12.") == [])
     for bad in ("Je ne sais pas comment ce chiffre est calculé.", "I don't have the exact details of how it was calculated.",
                 "Je ne dispose pas de la méthode de calcul.", "Je n'ai pas accès à la formule.",
                 "Je ne peux pas vous expliquer ce calcul.", "Malheureusement, je ne connais pas la méthode utilisée."):

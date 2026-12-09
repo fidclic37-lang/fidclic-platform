@@ -121,7 +121,7 @@ _HOW = [re.compile(p) for p in (
     r"\bsur quelle base\b", r"\bbased on what\b",
     r"\bcomment (?:est ce que )?(?:tu|vous|t|on|as|avez|a|c|ce|cette|ces|il|elle|est|sont|fidclic).{0,40}\b(?:compt|obten|obtien|trouv|arriv|determin|estim|mesur|dedui)",
     r"\bd ou (?:ca |cela |ce |cette |il |elle |tu )?(?:vient|sort|viens|sors)(?! (?:mes|nos|les) clients)",
-    r"\bd ou viennent (?:ces|ce|les chiffres)",
+    r"\bd ou viennent (?:ces|ce|les chiffres)", r"\bd ou vien\w+ .{0,30}\d",
     r"\bhow (?:did|does|is|are|was|were|come)\b.{0,40}\b" + _PAST,
     r"\bhow (?:do|did) (?:you|u)\b.{0,30}\b" + _PAST,
     r"\bwhere (?:do|does|did|is|are)\b.{0,40}\b(?:come|coming|from)\b",
@@ -508,7 +508,8 @@ def explain(text: str, c: Ctx, before: str = "", limit: int = 3) -> List[Dict[st
     text = str(text or "")[:600]
     hits: List[Tuple[str, Optional[float]]] = list(_by_number(text, c))
     hits += [(k, None) for k in find(text)]
-    if not hits and before:
+    quoted = [x for x in _numbers(text) if x >= 5]
+    if not hits and before and (not quoted or set(quoted) & set(_numbers(before[:1500]))):   # a number it never said: no guess
         hits = list(_by_number(before[:1500], c)) + [(k, None) for k in find(before[:1500])]
     out, seen = [], set()
     for k, x in hits:
