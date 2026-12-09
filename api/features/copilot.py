@@ -636,17 +636,21 @@ def _metrics_campaign(people, shop) -> Tuple[List[Dict[str, str]], float, float]
     return ([{"icon": "chart", "label": visits}, {"icon": "euro", "label": f"+{_eur(e)} CA"}], v, e)
 
 
-def _next_tier(visits: int, tid: Optional[str] = None) -> Optional[Tuple[str, int]]:
-    """The next palier in visits — the shop's own ladder on a stamp card
-    (features/loyalty_card), the default one otherwise."""
-    ladder = TIERS
-    if tid:
-        try:
-            from features import loyalty_card as LC
-            if not LC._is_points(LC._programme(LC._template(tid))):
-                ladder = [(r["key"], r["min"]) for r in LC.tiers_for(tid)]
-        except Exception:
-            ladder = TIERS
+def _ladder(tid: Optional[str]) -> List[Tuple[str, int]]:
+    """The paliers in visits — the shop's own on a stamp card
+    (features/loyalty_card), the default ones otherwise. Read once for the
+    shop, never once per client."""
+    try:
+        from features import loyalty_card as LC
+        if tid and not LC._is_points(LC._programme(LC._template(tid))):
+            return [(r["key"], r["min"]) for r in LC.tiers_for(tid)]
+    except Exception:
+        pass
+    return TIERS
+
+
+def _next_tier(visits: int, ladder: List[Tuple[str, int]] = TIERS) -> Optional[Tuple[str, int]]:
+    """The next palier of that ladder, in visits."""
     for name, threshold in ladder:
         if visits < threshold:
             return name, threshold
@@ -713,10 +717,10 @@ def _library(shop) -> List[Dict[str, Any]]:
              near, "offre_locale", "Créer la campagne")
 
     # Programme fidélité — clients within reach of their next tier.
-    reach = []
+    reach, ladder = [], _ladder(shop.tid)
     for c in shop.people:
         v = int(_num(c.get("visits")))
-        nxt = _next_tier(v, shop.tid)
+        nxt = _next_tier(v, ladder)
         if v > 0 and nxt and 0 < nxt[1] - v <= NEAR_TIER:
             reach.append(c)
     active_n = len([c for c in shop.people
