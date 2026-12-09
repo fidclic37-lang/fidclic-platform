@@ -664,6 +664,38 @@ def _rules_of(doc: Dict[str, Any]) -> List[Dict[str, Any]]:
     return _clean_rules(doc.get("rules") or [])
 
 
+class Unreadable(ValueError):
+    """A stored segment that cannot be read: never « everybody »."""
+
+
+def from_clients_page(doc: Dict[str, Any]) -> bool:
+    """A filter saved on the Clients page, its rules not rewritten here since."""
+    return not doc.get("rules") and bool(doc.get("filters"))
+
+
+def people_of(tid: str, doc: Dict[str, Any], people: List[Dict[str, Any]], at: Optional[datetime] = None,
+              distances: Optional[Dict[str, Optional[float]]] = None, scope: Any = None) -> List[Dict[str, Any]]:
+    """Of these clients, the ones a stored segment names: its rules, or the
+    filter saved on the Clients page (a « VIP » filter reached every client —
+    user, 2026-12-09). What it cannot read, it refuses: Unreadable."""
+    at = at or _now()
+    raw = doc.get("rules")
+    if raw:
+        rules = _rules_of(doc)
+        if not isinstance(raw, list) or len(rules) != len(raw):      # a condition dropped would widen it
+            raise Unreadable("rules")
+        return evaluate(tid, rules, people, at, distances)
+    if doc.get("filters"):
+        from features import clients_page as CP
+        try:
+            return CP.filter_people(tid, doc["filters"], people, at, scope)
+        except CP.UnreadableFilter as exc:
+            raise Unreadable(str(exc))
+    if raw is None or doc.get("segment"):                            # neither a rule nor a filter
+        raise Unreadable("empty")
+    return list(people)                                              # « Tous vos clients », made so here
+
+
 def _adopted_ids(tid: str) -> Dict[str, str]:
     """Model key → the id of the segment the merchant saved from it — by the
     key recorded since, or by name for segments saved before it was."""
@@ -698,10 +730,10 @@ def _segment_rows(tid: str, at: datetime) -> List[Dict[str, Any]]:
         rules = _rules_of(doc)
         rows.append({
             "id": doc.get("id"), "name": doc.get("name") or "Segment",
-            "description": doc.get("description") or (
+            "description": doc.get("description") or ("Filtre de la page Clients" if from_clients_page(doc) else
                 f"{len(rules)} critère{'s' if len(rules) > 1 else ''}" if rules else "Tous vos clients"),
             "icon": doc.get("icon") or "target", "tone": doc.get("tone") or "blue",
-            "rules": rules, "builtin": False, "created_by": doc.get("created_by"),
+            "rules": rules, "doc": doc, "builtin": False, "created_by": doc.get("created_by"),
             "created_at": doc.get("created_at"), "last_used_at": doc.get("last_used_at"),
         })
     return rows
@@ -727,7 +759,11 @@ def page(request: Request = None, token_data: TokenData = Depends(require_role(R
     rows = _segment_rows(tid, at)
     sized = []
     for row in rows:
-        matched = evaluate(tid, row["rules"], people, at, distances)
+        doc = row.pop("doc", None)
+        try:
+            matched = people_of(tid, doc, people, at, distances, scope) if doc else evaluate(tid, row["rules"], people, at, distances)
+        except Unreadable:
+            matched = []
         pot = potential(matched, shop_avg, at)
         sized.append({**row, "count": len(matched), "share": _pct(len(matched), total),
                       "potential": pot,
@@ -1004,8 +1040,13 @@ def update(segment_id: str, req: SegmentIn, request: Request = None,
     _db.saved_segments.update_one({"id": segment_id}, {"$set": patch})
     fresh = _db.saved_segments.find_one({"id": segment_id}, {"_id": 0})
     learn(token_data.tenant_id)
-    people = list(_db.customers.find(S.customer_filter(S.resolve(token_data, request)), {"_id": 0}))
-    return {**fresh, "count": len(evaluate(tid, _rules_of(fresh), people))}
+    scope = S.resolve(token_data, request)
+    people = list(_db.customers.find(S.customer_filter(scope), {"_id": 0}))
+    try:
+        count = len(people_of(tid, fresh, people, scope=scope))
+    except Unreadable:
+        count = 0
+    return {**fresh, "count": count}
 
 
 @router.delete("/api/owner/segmentation/segments/{segment_id}")
@@ -1026,7 +1067,7 @@ def members(segment_id: str, request: Request = None,
     """Who is in it, right now — for "Voir" and for handing to a campaign."""
     tid = token_data.tenant_id
     at = _now()
-    reco = None
+    reco = doc = None
     if segment_id.startswith("reco:"):
         # « Voir le segment » of a recommendation: exactly the clients it counts
         from features import copilot as K
@@ -1048,14 +1089,22 @@ def members(segment_id: str, request: Request = None,
 
     # Only the clients of the establishments the caller may see.
     learn(token_data.tenant_id)
-    people = list(_db.customers.find(S.customer_filter(S.resolve(token_data, request)), {"_id": 0}))
+    scope = S.resolve(token_data, request)
+    people = list(_db.customers.find(S.customer_filter(scope), {"_id": 0}))
     if reco:
         chosen = set(reco["ids"])
         matched = [c for c in people if c["id"] in chosen]
+    elif doc:
+        try:
+            matched = people_of(tid, doc, people, at, scope=scope)
+        except Unreadable:
+            matched = []
     else:
         matched = evaluate(tid, rules, people, at=at)
     return {
-        "id": segment_id, "name": name, "summary": [{"text": reco["body"]}] if reco else describe(rules),
+        "id": segment_id, "name": name,
+        "summary": [{"text": reco["body"]}] if reco
+        else [{"text": "Filtre de la page Clients"}] if doc and from_clients_page(doc) else describe(rules),
         **({"reco": {"key": reco["key"], "title": reco["title"], "cta": reco["cta"]}} if reco else {}),
         "count": len(matched),
         "ids": [c["id"] for c in matched],

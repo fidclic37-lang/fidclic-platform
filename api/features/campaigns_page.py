@@ -140,7 +140,7 @@ def audience(tid: str, segment: str, at: Optional[datetime] = None,
     if segment not in SEGMENT_KEYS:
         raise HTTPException(status_code=400, detail=f"Segment inconnu : {segment}")
 
-    q: Dict[str, Any] = {"tenant_id": tid}
+    q: Dict[str, Any] = {"tenant_id": tid, "deleted_at": None}      # a deleted client gets nothing
     if segment == "birthday":
         q["birthday"] = {"$in": _birthday_window(at)}
 
@@ -175,7 +175,7 @@ EXTRA_SEGMENTS = [("new", "Nouveaux clients", "Inscrits depuis moins de 30 jours
 
 
 def _people(tid: str, mine: Optional[set]) -> List[Dict[str, Any]]:
-    q: Dict[str, Any] = {"tenant_id": tid, "deleted_at": {"$exists": False}}
+    q: Dict[str, Any] = {"tenant_id": tid, "deleted_at": None}
     if mine is not None:
         q["id"] = {"$in": list(mine)}
     return list(_db.customers.find(q, {"_id": 0}))
@@ -207,7 +207,11 @@ def _segment_people(tid: str, key: str, at: datetime, mine: Optional[set]) -> Li
         if not doc:
             raise HTTPException(status_code=400, detail="Ce segment n'existe plus.")
         SEG.learn(tid, SEG._rules_of(doc))
-        return SEG.evaluate(tid, SEG._rules_of(doc), _people(tid, mine), at=at)
+        try:
+            return SEG.people_of(tid, doc, _people(tid, mine), at)
+        except SEG.Unreadable:
+            raise HTTPException(status_code=400, detail="Ce segment ne peut plus être lu : ouvrez-le dans Clients ou Segmentation "
+                                                        "et enregistrez-le de nouveau.")
     raise HTTPException(status_code=400, detail=f"Segment inconnu : {key}")
 
 
@@ -240,7 +244,7 @@ def resolve_audience(tid: str, a: "K.AudienceIn", at: datetime,
         if not ids:
             raise HTTPException(status_code=400, detail="Sélectionnez au moins un client.")
         people = list(_db.customers.find({"tenant_id": tid, "id": {"$in": ids},
-                                          "deleted_at": {"$exists": False}}, {"_id": 0}))
+                                          "deleted_at": None}, {"_id": 0}))
         label = f"{len(people)} client{'s' if len(people) > 1 else ''} choisi{'s' if len(people) > 1 else ''}"
     elif a.mode == "zone":
         if a.km is None or not (0 < float(a.km) <= 500):
@@ -887,7 +891,7 @@ def compose(req: Compose, request: Request = None,
         people, label = resolve_audience(tid, req.audience, at, mine)
     elif req.customer_ids:
         ids = [i for i in req.customer_ids if mine is None or i in mine]
-        people = list(_db.customers.find({"tenant_id": tid, "id": {"$in": ids}}, {"_id": 0}))
+        people = list(_db.customers.find({"tenant_id": tid, "id": {"$in": ids}, "deleted_at": None}, {"_id": 0}))
         label = f"{len(people)} client{'s' if len(people) > 1 else ''}"
     else:
         people = audience(tid, req.segment, at, mine)
@@ -1031,6 +1035,7 @@ def _deliver(tid: str, doc: Dict[str, Any], people: List[Dict[str, Any]],
     budget = DELIVER_BUDGET_S if budget_s is None else budget_s
     start = _clock()
     people = _CS.drop_paused(_db, tid, people)       # paused since it was planned: skipped
+    people = [c for c in people if not c.get("deleted_at")]          # deleted since: skipped too
     delivered = 0
     woken = 0
     sent_at = doc["sent_at"]
