@@ -988,7 +988,18 @@ def compose(req: Compose, request: Request = None,
     _LL.settle(tid, doc.get("ai_example_id"), {"title": title, "message": message}, campaign_id=doc["id"])
     result = _deliver(tid, doc, people)
     finish(doc["id"], result, at)
+    _habit_snapshot(tid, doc)
     return {"id": doc["id"], "status": "sent", "audience": len(people), "temoin": len(held), **result}
+
+
+def _habit_snapshot(tid: str, doc: Dict[str, Any]) -> None:
+    """A send that held nobody: its clients' habit, frozen at the send
+    (features/temoin, PR B). Never stops a send."""
+    try:
+        from features import temoin as T
+        T.snapshot(tid, doc)
+    except Exception as exc:                     # read again later, from the same visits
+        print(f"campagnes: habit snapshot skipped for {doc.get('id')}: {exc}")
 
 
 # A send cut half-way (user, 2026-10-28: « sabko push jaaye, and kisi ko bhi
@@ -1170,6 +1181,7 @@ def run_due(now: Optional[datetime] = None) -> Dict[str, Any]:
                                                          "$unset": {"delivery": ""}})
             continue
         finish(doc["id"], res, at)
+        _habit_snapshot(doc["tenant_id"], doc)
         out["sent"] += 1
         out["recipients"] += res["reach"]
     out["resumed"] = resume_due(at)

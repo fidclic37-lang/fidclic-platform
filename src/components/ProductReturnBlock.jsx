@@ -31,7 +31,9 @@ function Test({ t }) {
   return (
     <p data-testid="pr-test" className="mt-1.5 inline-flex items-center gap-1 rounded-md bg-[#F3EEFF] px-2 py-0.5 text-[11px] font-semibold text-[#5B3FD6]">
       <FlaskConical size={11} />
-      {t.ready ? `Test : ${pct(t.rate)} % revenus vs ${pct(t.temoin_rate)} % témoin${t.enough ? '' : ' (peu de clients)'}`
+      {t.ready && t.method === 'attendus'
+        ? `Test : ${pct(t.rate)} % revenus vs ≈ ${pct(t.expected_rate)} % attendus d'après leurs habitudes`
+        : t.ready ? `Test : ${pct(t.rate)} % revenus vs ${pct(t.temoin_rate)} % témoin${t.enough ? '' : ' (peu de clients)'}`
         : `Test en cours : résultat le ${day(t.ready_on)}`}
     </p>
   );
