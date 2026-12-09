@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   LifeBuoy, MessageCircle, Mail, Phone, Search, ChevronDown, ArrowRight,
-  Loader2, Clock, BookOpen,
+  Loader2, Clock, BookOpen, Calculator,
 } from 'lucide-react';
 import { ownerAPI } from '../lib/api';
 import SupportChat from '../components/SupportChat';
@@ -189,6 +189,16 @@ export default function HelpPage() {
           href={`tel:${(channels.phone?.number || '01 84 80 10 20').replace(/\s/g, '')}`}
         />
       </div>
+
+      <button type="button" onClick={() => navigate('/dashboard/aide/calculs')} data-testid="lien-calculs"
+              className="mt-4 flex w-full items-center gap-3 rounded-2xl border border-[#E6EEFB] bg-white p-4 text-left transition hover:border-[#2F6BFF]">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EAF1FF] text-[#2F6BFF]"><Calculator size={19} /></span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[14.5px] font-bold text-[#0B1C3F]">Comment c'est calculé</span>
+          <span className="block text-[12.5px] text-[#64748B]">Chaque chiffre de FidClic, sa règle, et le calcul avec vos propres données.</span>
+        </span>
+        <ArrowRight size={15} className="shrink-0 text-[#2F6BFF]" />
+      </button>
 
       <MyRequests newOpen={emailOpen} setNewOpen={setEmailOpen} />
 

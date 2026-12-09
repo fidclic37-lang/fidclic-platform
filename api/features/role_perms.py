@@ -136,6 +136,7 @@ _PREFIX.sort(key=lambda x: -len(x[0]))
 # its own security and preferences, help).
 _COMMON_READ = ("/api/owner/branches", "/api/owner/tenant", "/api/owner/plan-access", "/api/owner/trial-status",
                 "/api/owner/usage", "/api/owner/limit-alerts", "/api/onboarding/status",
+                "/api/owner/calculs",   # « Comment c'est calculé »: filters by the account's own pages itself
                 "/api/owner/notices")   # what FidClic wrote to the business (features/admin_notices)
 # « Cet appareil est la caisse » marks the account's OWN session, like the rest
 # of /api/security — it only sits outside /sessions/ because that path ends in
