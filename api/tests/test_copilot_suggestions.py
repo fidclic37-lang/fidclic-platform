@@ -164,7 +164,7 @@ def main():
     r = tool("etablissements", {"periode": "30 derniers jours"})
     check("the menu on Liberté: the three are compared", [(e["nom"], e["visites"], e["chiffre_affaires_eur"]) for e in r["etablissements"]]
           == [("Liberté", 4, 80.0), ("Palissy", 2, 20.0), ("Monstre", 3, 90.0)], r)
-    check("…a closed one and another shop's are not", r["nombre"] == 3 and "Zed" not in str(r) and "Fermé" not in str(r), r)
+    check("…a closed one and another shop's are not", len(r["etablissements"]) == 3 and "Zed" not in str(r) and "Fermé" not in str(r), r)
     r = tool("etablissements", {"periode": "30 derniers jours"}, "m@rt", "manager")
     check("a manager of two, « Analyses » closed in one: the one he may read", [e["nom"] for e in r["etablissements"]] == ["Liberté"], r)
     check("…the closed one is said, the third never named", r.get("acces_ferme") == ["Palissy"] and "Monstre" not in str(r), r)

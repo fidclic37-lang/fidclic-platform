@@ -1,0 +1,875 @@
+{
+ "revenue": {
+  "page": "analytics",
+  "t": "Chiffre d'affaires",
+  "what": "L'argent encaissé auprès de vos clients fidélité sur la période choisie.",
+  "how": "La somme des montants saisis à chaque scan de carte en caisse, y compris ceux de clients depuis supprimés ; un achat annulé n'y est plus. Une visite compte dans l'établissement où la carte a été scannée. L'évolution : « N derniers jours » est comparé à la même durée juste avant ; « Ce mois-ci », un mois ou des dates précises le sont aux mêmes dates du mois d'avant (arrêtées à la même heure si la période n'est pas finie).",
+  "why": "C'est le pouls de votre commerce : il montre si votre activité fidélité monte ou baisse. Un achat sans carte, ou un montant non saisi, n'y figure pas.",
+  "mots": "chiffre affaires;ca;revenue;turnover;ventes encaissees;argent encaisse",
+  "type": "exact"
+ },
+ "fidclic": {
+  "page": "analytics",
+  "t": "CA FidClic",
+  "what": "La part de votre chiffre d'affaires que FidClic a fait revenir.",
+  "how": "Chaque visite a au plus une source : 1) un client venu par parrainage → toutes ses visites ; 2) sinon le dernier message FidClic reçu avant la visite, si sa durée n'est pas finie (jusqu'à la date de fin de la campagne ou de l'offre ; 21 jours sans date, 90 au plus ; 15 jours pour les messages d'avant ce réglage, décembre 2026). Un simple passage n'est pas compté, ni les messages envoyés à cause d'une visite (récompense, bienvenue, avis Google). Les visites « attendues de toute façon » d'après le rythme du client sont retirées quand aucun groupe témoin ne mesure le message.",
+  "why": "Il mesure ce que FidClic vous rapporte vraiment, au-delà des clients qui seraient venus de toute façon.",
+  "mots": "ca fidclic;fidclic impact;impact;ce que fidclic rapporte;rapporte",
+  "type": "exact"
+ },
+ "referral": {
+  "page": "analytics",
+  "t": "CA Parrainage",
+  "what": "Ce que dépensent les clients arrivés grâce au parrainage.",
+  "how": "La somme des visites, sur la période, des clients inscrits via la carte d'un parrain — toutes leurs visites, pas seulement la première.",
+  "why": "Il montre ce que vous rapportent vos ambassadeurs, pour savoir si la récompense de parrainage vaut la peine.",
+  "mots": "ca parrainage;chiffre affaires parrainage",
+  "type": "exact"
+ },
+ "basket": {
+  "page": "analytics",
+  "t": "Panier moyen",
+  "what": "Ce qu'un client dépense en moyenne à chaque visite.",
+  "how": "Le chiffre d'affaires de la période divisé par le nombre de visites de la période, visites à 0 € comprises.",
+  "why": "Le faire monter (menu, produit en plus) augmente le chiffre d'affaires sans avoir besoin de plus de clients.",
+  "mots": "panier moyen;ticket moyen;average basket;depense moyenne par visite;average spend",
+  "type": "exact"
+ },
+ "ltv": {
+  "page": "analytics",
+  "t": "LTV moyenne (valeur client)",
+  "what": "Ce qu'un client vous rapporte en moyenne depuis son inscription.",
+  "how": "La dépense totale de tous vos clients depuis leur inscription, divisée par le nombre de clients. Ne dépend pas de la période choisie.",
+  "why": "C'est ce que vaut un client : vous savez combien vous pouvez dépenser pour en gagner un nouveau, ou pour faire revenir un client inactif (un café offert coûte peu face à sa valeur).",
+  "mots": "ltv;valeur client;lifetime value",
+  "type": "exact"
+ },
+ "ltv_total": {
+  "page": "analytics",
+  "t": "LTV totale",
+  "what": "Ce que l'ensemble de vos clients fidélité vous a rapporté depuis leur inscription.",
+  "how": "La somme de la dépense de chaque client depuis son inscription. Les clients supprimés n'y sont plus — mais leur chiffre d'affaires, lui, reste dans le « Chiffre d'affaires » : vous avez bien encaissé cet argent. C'est pourquoi le CA d'une période peut dépasser la LTV totale, sans que l'un ni l'autre soit faux.",
+  "why": "C'est la valeur de votre base clients actuelle. Sa vitesse de progression d'un mois à l'autre mesure la croissance de votre fidélité.",
+  "mots": "ltv totale",
+  "type": "exact"
+ },
+ "impact": {
+  "page": "dashboard",
+  "t": "Impact FidClic",
+  "what": "Le chiffre d'affaires des clients revenus grâce à FidClic, et sa part dans votre chiffre d'affaires.",
+  "how": "Chaque visite a au plus une source : 1) un client venu par parrainage → toutes ses visites ; 2) sinon le dernier message FidClic reçu avant la visite, si sa durée n'est pas finie (jusqu'à la date de fin de la campagne ou de l'offre ; 21 jours sans date, 90 au plus ; 15 jours pour les messages d'avant ce réglage, décembre 2026). Un simple passage n'est pas compté, ni les messages envoyés à cause d'une visite (récompense, bienvenue, avis Google). Les visites « attendues de toute façon » d'après le rythme du client sont retirées quand aucun groupe témoin ne mesure le message. Le « % de votre CA » = CA FidClic ÷ chiffre d'affaires de la période.",
+  "why": "Il montre quels outils de FidClic vous rapportent le plus, pour y mettre votre énergie.",
+  "mots": "impact fidclic;part du ca;pour cent de votre ca",
+  "type": "exact"
+ },
+ "goal": {
+  "page": "dashboard",
+  "t": "Objectif du mois",
+  "what": "Le chiffre d'affaires que vous visez ce mois-ci, et où vous en êtes.",
+  "how": "Le chiffre d'affaires encaissé depuis le 1er du mois ÷ l'objectif que vous avez fixé (celui de l'établissement choisi). « Restants » = objectif − encaissé.",
+  "why": "Il vous dit tôt dans le mois s'il faut une action (campagne, offre) pour atteindre votre cible.",
+  "mots": "objectif du mois;goal;target;restants",
+  "type": "exact"
+ },
+ "visits": {
+  "page": "analytics",
+  "t": "Visites total",
+  "what": "Le nombre de passages en caisse avec la carte sur la période.",
+  "how": "Chaque scan de carte compte pour une visite, même à 0 € ; « Plusieurs personnes » = une seule visite ; une visite annulée n'y est plus. Une visite compte dans l'établissement où la carte a été scannée. L'évolution : « N derniers jours » est comparé à la même durée juste avant ; « Ce mois-ci », un mois ou des dates précises le sont aux mêmes dates du mois d'avant (arrêtées à la même heure si la période n'est pas finie).",
+  "why": "Plus de visites, c'est des clients qui reviennent plus souvent — le cœur de la fidélité.",
+  "mots": "visites;nombre de visites;passages;visits;scans",
+  "type": "exact"
+ },
+ "campaign_visits": {
+  "page": "analytics",
+  "t": "Visites avec campagnes",
+  "what": "Les visites qui suivent une campagne ou une automatisation.",
+  "how": "Parmi les visites du CA FidClic, celles dont la source est une campagne ou une automatisation (ni offres, ni géolocalisation, ni parrainage, ni « attendus »).",
+  "why": "Il montre si vos messages font vraiment venir des clients en boutique.",
+  "mots": "visites avec campagnes",
+  "type": "exact"
+ },
+ "avg_visits": {
+  "page": "analytics",
+  "t": "Visites par client",
+  "what": "Combien de fois un client vient en moyenne.",
+  "how": "Le grand chiffre : toutes les visites depuis l'inscription divisées par le nombre de clients. En dessous : les visites de la période divisées par le nombre de clients.",
+  "why": "Il mesure l'habitude : faire passer vos clients de 2 à 3 visites vaut souvent plus que d'en trouver de nouveaux.",
+  "mots": "visites par client;frequence;visits per client",
+  "type": "exact"
+ },
+ "life": {
+  "page": "analytics",
+  "t": "Durée moyenne",
+  "what": "Combien de temps un client reste actif chez vous.",
+  "how": "Le temps entre l'inscription et la dernière visite, en moyenne, pour les clients revenus au moins une fois après leur inscription.",
+  "why": "Plus elle est longue, plus vos clients vous restent fidèles. Si elle baisse, vos clients décrochent plus vite.",
+  "mots": "duree moyenne;duree de vie",
+  "type": "exact"
+ },
+ "clients": {
+  "page": "customers",
+  "t": "Clients totaux",
+  "what": "Toutes les personnes qui ont une carte de fidélité chez vous.",
+  "how": "Le nombre de cartes non supprimées, clients en pause compris. Avec un établissement choisi : ceux qui y sont venus ou s'y sont inscrits. L'évolution compare avec le nombre de clients inscrits avant le début de la période.",
+  "why": "Il mesure la taille de votre base : ce sont les clients que vous pouvez contacter.",
+  "mots": "clients totaux;nombre de clients;total clients",
+  "type": "exact"
+ },
+ "loyal": {
+  "page": "customers",
+  "t": "Clients fidélisés",
+  "what": "Vos clients réguliers.",
+  "how": "Les clients qui remplissent la règle « Client fidèle » de vos Règles clients — par défaut au moins 4 visites par mois en moyenne depuis l'inscription (visites ÷ mois écoulés) ; règle désactivée : au moins 5 visites en tout. Le même chiffre partout. L'évolution est une approximation : les clients d'avant sont testés avec leurs visites d'aujourd'hui.",
+  "why": "Ce sont eux qui font votre chiffre d'affaires : les garder et les récompenser est votre priorité.",
+  "mots": "clients fideles;clients fidelises;fideles;loyal customers",
+  "type": "exact"
+ },
+ "inactive": {
+  "page": "customers",
+  "t": "Clients inactifs",
+  "what": "Les clients qui ne viennent plus.",
+  "how": "Les clients sans visite depuis plus longtemps que « Client actif » dans vos Règles clients (30 jours par défaut, donc à partir du 31e) : depuis leur dernière visite, ou leur inscription s'ils ne sont pas encore venus. L'évolution est une approximation : un client revenu depuis n'est pas compté comme inactif à l'époque.",
+  "why": "C'est votre réserve de chiffre d'affaires : une relance bien faite en fait revenir une partie. Moins il y en a, mieux c'est.",
+  "mots": "clients inactifs;inactifs;inactive customers",
+  "type": "exact"
+ },
+ "new_clients": {
+  "page": "analytics",
+  "t": "Nouveaux clients",
+  "what": "Les clients qui ont pris une carte sur la période.",
+  "how": "Les cartes créées pendant la période. L'évolution compare avec les cartes créées pendant la période de comparaison.",
+  "why": "Il montre si votre programme attire : QR code en caisse, parrainage, import.",
+  "mots": "nouveaux clients;new customers;inscriptions",
+  "type": "exact"
+ },
+ "clients:new": {
+  "page": "customers",
+  "t": "Nouveaux clients",
+  "what": "Les clients inscrits ces 30 derniers jours.",
+  "how": "Les cartes créées dans les 30 derniers jours — le même groupe que le segment « Nouveaux clients ». L'évolution compare avec les 30 jours d'avant.",
+  "why": "Un nouveau client qui revient une deuxième fois a de bonnes chances de devenir fidèle : c'est le moment de lui écrire.",
+  "mots": "nouveaux clients 30 jours",
+  "type": "exact"
+ },
+ "clients:total": {
+  "page": "customers",
+  "t": "Clients total",
+  "what": "Toutes les personnes qui ont une carte de fidélité chez vous.",
+  "how": "Le nombre de cartes. L'évolution compare avec le nombre de clients au début du mois.",
+  "why": "Il mesure la taille de votre base : ce sont les clients que vous pouvez contacter.",
+  "mots": "clients total evolution",
+  "type": "exact"
+ },
+ "segmentation": {
+  "page": "customers",
+  "t": "Statut des clients",
+  "what": "Votre clientèle répartie par statut.",
+  "how": "Chaque client a un seul statut, le premier qui convient : l'absence d'abord (Bientôt perdu dès 31 jours, Dormant dès 90), puis la fréquence (Très actif dès 8 visites par mois, Fidèle dès 4, Régulier dès 3 visites et 2 par mois), puis Nouveau (1 visite au plus), puis Actif. Ces seuils sont vos Règles clients : vous pouvez les changer.",
+  "why": "Il dit où agir : relancer les inactifs, récompenser les fidèles, faire revenir les nouveaux.",
+  "mots": "statut;statut des clients;bientot perdu;dormant;regulier;tres actif",
+  "type": "exact"
+ },
+ "basket_bands": {
+  "page": "analytics",
+  "t": "Panier moyen par client",
+  "what": "Combien vos clients dépensent par visite, groupés par tranche.",
+  "how": "Pour chaque client venu au moins une fois : sa dépense totale divisée par son nombre de visites, depuis son inscription.",
+  "why": "Il montre où sont vos clients : beaucoup de petits paniers = une offre « menu » ou un produit en plus peut faire monter la moyenne.",
+  "mots": "panier moyen par client;tranches de panier",
+  "type": "exact"
+ },
+ "hours": {
+  "page": "analytics",
+  "t": "Heures d'affluence",
+  "what": "Quand vos clients viennent, par jour et par tranche de deux heures.",
+  "how": "Les visites de la période, à l'heure de votre commerce (heure de Paris). La grille couvre 8 h – 20 h ; les visites en dehors sont comptées à part.",
+  "why": "Pour envoyer vos messages juste avant les moments forts, et remplir les heures creuses avec une offre.",
+  "mots": "heures affluence;heures chargees;busy hours;creneau",
+  "type": "exact"
+ },
+ "weekdays": {
+  "page": "analytics",
+  "t": "Visites par jour de la semaine",
+  "what": "Le nombre de visites pour chaque jour de la semaine.",
+  "how": "Les visites de la période additionnées par jour de la semaine (heure de Paris) : ce sont des totaux, pas des moyennes.",
+  "why": "Pour planifier votre personnel, et viser vos jours calmes avec une campagne.",
+  "mots": "visites par jour de la semaine;jour le plus frequente;weekdays",
+  "type": "exact"
+ },
+ "products": {
+  "page": "analytics",
+  "t": "Produits les plus populaires",
+  "what": "Ce que vos clients achètent le plus.",
+  "how": "Les articles choisis au scan, additionnés en quantité sur la période, regroupés par nom ; le CA est prix × quantité. Les 5 premiers sont affichés.",
+  "why": "Pour mettre en avant vos best-sellers, ou créer une offre autour d'eux.",
+  "mots": "produits populaires;produits les plus vendus;best sellers;produit star",
+  "type": "exact"
+ },
+ "campaigns_sent": {
+  "page": "campaigns",
+  "t": "Campagnes envoyées",
+  "what": "Le nombre de campagnes parties sur la période (ce mois-ci sur Campagnes, la période choisie sur Analyses).",
+  "how": "Les campagnes envoyées (pas les brouillons ni les programmées à venir).",
+  "why": "Il montre votre rythme de communication.",
+  "mots": "campagnes envoyees",
+  "type": "exact"
+ },
+ "reach": {
+  "page": "campaigns",
+  "t": "Clients touchés",
+  "what": "Combien de clients ont reçu vos campagnes.",
+  "how": "La somme des destinataires de chaque campagne : un client qui en reçoit deux compte deux fois.",
+  "why": "Il montre la portée de vos messages.",
+  "mots": "clients touches;destinataires;reach",
+  "type": "exact"
+ },
+ "open_rate": {
+  "page": "campaigns",
+  "t": "Taux d'ouverture",
+  "what": "La part des clients qui ont ouvert leur carte après un message.",
+  "how": "Une ouverture = la carte ouverte dans les 72 h suivant l'envoi. Une notification Wallet ne renvoie pas d'accusé de lecture : c'est le seul signal fiable.",
+  "why": "Il dit si vos messages donnent envie d'aller voir l'offre.",
+  "mots": "taux ouverture;ouvertures;open rate",
+  "type": "estimation"
+ },
+ "clicks": {
+  "page": "campaigns",
+  "t": "Clics",
+  "what": "Le nombre de clics sur le lien ou l'offre de vos messages.",
+  "how": "Chaque clic sur l'offre (« Voir l'offre » dans le Wallet) ou sur le lien d'une campagne est compté — le même compteur sur Campagnes et Analyses.",
+  "why": "Il mesure l'intérêt pour votre offre, avant même la visite.",
+  "mots": "clics;clicks",
+  "type": "exact"
+ },
+ "sales": {
+  "page": "campaigns",
+  "t": "Ventes attribuées",
+  "what": "Les passages en caisse des clients après une campagne.",
+  "how": "Chaque passage d'un destinataire pendant la campagne (jusqu'à sa date de fin, 21 jours sans date) compte une fois, pour la campagne la plus récente reçue avant lui — même un passage à 0 €.",
+  "why": "C'est le résultat concret de vos campagnes : des clients en boutique.",
+  "mots": "ventes attribuees",
+  "type": "exact"
+ },
+ "campaign_revenue": {
+  "page": "campaigns",
+  "t": "CA généré",
+  "what": "Ce qu'ont dépensé les clients après avoir reçu une campagne.",
+  "how": "La dépense des destinataires pendant la campagne (jusqu'à sa date de fin, 21 jours sans date). Une visite compte une seule fois, pour la campagne la plus récente reçue avant elle — le même calcul sur Campagnes et Analyses. C'est une association, pas une preuve : certains seraient venus quand même (voir « Effet »).",
+  "why": "Il donne l'ordre de grandeur de ce que vos campagnes accompagnent.",
+  "mots": "ca genere;ca attribue aux campagnes;revenue campagne",
+  "type": "exact"
+ },
+ "effect": {
+  "page": "campaigns",
+  "t": "Effet de la campagne",
+  "what": "Les clients venus EN PLUS grâce au message.",
+  "how": "Les clients revenus pendant la campagne (jusqu'à sa date de fin, 21 jours sans date), moins ceux qui seraient venus de toute façon d'après leurs habitudes des 6 derniers mois. Le résultat se lit à la fin de la campagne.",
+  "why": "C'est la vraie mesure d'une campagne : un message aux habitués « marche » toujours, l'effet dit s'il a changé quelque chose.",
+  "mots": "effet de la campagne;groupe temoin;temoin;venus en plus;gain mesure;gain estime;uplift;control group",
+  "type": "estimation"
+ },
+ "campaign_perf": {
+  "page": "campaigns",
+  "t": "Performance des campagnes",
+  "what": "Ce que vos campagnes de la période ont donné.",
+  "how": "• Campagnes envoyées : les campagnes parties sur la période.\n• Clients touchés : le nombre de destinataires de ces campagnes.\n• Clics : le client a appuyé sur le lien ou sur « Voir l'offre » de la campagne. Ouvrir sa carte ou lire la notification n'est PAS un clic — c'est une ouverture (taux d'ouverture, dans le détail d'une campagne).\n• Ventes attribuées : un passage en caisse pendant la campagne (jusqu'à sa date de fin, 21 jours sans date), même sans clic — c'est pourquoi on peut avoir 0 clic et des ventes : le client a lu le message puis est venu. Chaque passage compte pour une seule campagne, la plus récente.",
+  "why": "Cliquez sur une case pour voir les campagnes, les clients, les clics ou les ventes qu'elle compte ; cliquez sur une campagne pour son détail.",
+  "mots": "performance des campagnes",
+  "type": "exact"
+ },
+ "recommendations": {
+  "page": "insights",
+  "t": "Recommandations",
+  "what": "Les actions que FidClic vous conseille en ce moment.",
+  "how": "Calculées sur vos propres chiffres : clients inactifs, campagnes, produits, objectif du mois.",
+  "why": "Pour savoir quoi faire aujourd'hui, sans analyser vous-même.",
+  "mots": "recommandations",
+  "type": "estimation"
+ },
+ "report_back": {
+  "page": "campaigns",
+  "t": "Clients revenus",
+  "what": "Les clients touchés par une campagne du mois qui sont revenus en boutique.",
+  "how": "Les destinataires passés en caisse pendant la campagne (jusqu'à sa date de fin, 21 jours sans date) — seulement pour les campagnes terminées.",
+  "why": "C'est le résultat brut ; « venus en plus » dit combien sont venus grâce au message.",
+  "mots": "clients revenus campagne;bilan mensuel",
+  "type": "exact"
+ },
+ "report_revenue": {
+  "page": "campaigns",
+  "t": "CA des clients revenus",
+  "what": "Ce qu'ont dépensé les clients revenus après une campagne du mois.",
+  "how": "Leurs passages en caisse pendant la campagne (jusqu'à sa date de fin, 21 jours sans date).",
+  "why": "L'ordre de grandeur de ce que vos campagnes accompagnent ; le CA FidClic dit ce qu'elles ont fait revenir.",
+  "mots": "ca des clients revenus",
+  "type": "exact"
+ },
+ "learning": {
+  "page": "campaigns",
+  "t": "Ce qui marche chez vous",
+  "what": "Ce que vos propres campagnes ont appris à FidClic.",
+  "how": "FidClic compare vos campagnes entre elles (offre, emoji, prénom, jour, heure, audience…). Une conclusion n'apparaît qu'avec au moins 3 campagnes de chaque côté et un écart que le hasard explique mal.",
+  "why": "Pour écrire vos prochains messages comme ceux qui ont le mieux marché — l'IA et l'Autopilot s'en servent aussi.",
+  "mots": "ce qui marche chez vous",
+  "type": "estimation"
+ },
+ "fidelisation:returning": {
+  "page": "analytics",
+  "t": "Clients revenus",
+  "what": "Les clients venus au moins deux fois depuis leur inscription.",
+  "how": "Le nombre de clients avec deux visites ou plus, depuis toujours.",
+  "why": "Revenir une deuxième fois est le premier pas vers la fidélité.",
+  "mots": "clients revenus deux visites",
+  "type": "exact"
+ },
+ "fidelisation:retention": {
+  "page": "analytics",
+  "t": "Taux de retour",
+  "what": "La part de vos clients qui sont revenus au moins une fois.",
+  "how": "Les clients venus deux fois ou plus, divisés par tous vos clients, depuis leur inscription. Ce n'est pas une cohorte mensuelle.",
+  "why": "Il montre si votre programme donne envie de revenir.",
+  "mots": "taux de retour;retention;return rate",
+  "type": "exact"
+ },
+ "fidelisation:rewards": {
+  "page": "analytics",
+  "t": "Récompenses utilisées",
+  "what": "Les récompenses remises à vos clients sur la période.",
+  "how": "Chaque récompense de la carte validée en caisse sur la période compte une fois. Les récompenses de défis et de parrainage n'y sont pas.",
+  "why": "Des récompenses utilisées, ce sont des clients qui atteignent leurs objectifs — et qui reviennent pour la suivante.",
+  "mots": "recompenses utilisees;rewards",
+  "type": "exact"
+ },
+ "tiers": {
+  "page": "card",
+  "t": "Paliers",
+  "what": "Combien de clients sont Bronze, Argent, Or et VIP.",
+  "how": "Le palier de chaque client suit les seuils de Paramètres › Objectifs et récompenses, mis à jour à chaque passage. VIP aussi, si vous le gardez, dès un nombre de visites avec un panier moyen élevé (même carte). Différent de « Client très actif » des Règles clients.",
+  "why": "Faire monter vos clients de palier est un objectif clair à leur proposer.",
+  "mots": "paliers;bronze argent or vip",
+  "type": "exact"
+ },
+ "avis:avg": {
+  "page": "analytics",
+  "t": "Note moyenne",
+  "what": "La note moyenne laissée par vos clients.",
+  "how": "La moyenne de toutes les notes reçues depuis le début (sur 10), ramenée sur 5. L'évolution compare cette moyenne avec celle des avis de la période de comparaison.",
+  "why": "Une bonne note rassure les nouveaux clients ; une baisse signale un problème à corriger vite.",
+  "mots": "note moyenne;rating;avis",
+  "type": "exact"
+ },
+ "avis:count": {
+  "page": "analytics",
+  "t": "Avis reçus",
+  "what": "Tous les avis reçus depuis le début.",
+  "how": "Le nombre total d'avis laissés depuis la carte.",
+  "why": "Plus d'avis = une note plus fiable.",
+  "type": "exact",
+  "mots": "avis recus"
+ },
+ "avis:window": {
+  "page": "analytics",
+  "t": "Avis sur la période",
+  "what": "Les avis reçus sur la période choisie.",
+  "how": "Le nombre d'avis laissés pendant la période.",
+  "why": "Il montre si vos clients donnent leur avis en ce moment.",
+  "mots": "avis sur la periode",
+  "type": "exact"
+ },
+ "produits:refs": {
+  "page": "analytics",
+  "t": "Références vendues",
+  "what": "Le nombre de produits différents vendus.",
+  "how": "Les articles distincts choisis au scan sur la période, dans les 20 les plus vendus.",
+  "why": "Il montre la variété de ce que vos clients achètent.",
+  "mots": "references vendues",
+  "type": "exact"
+ },
+ "produits:units": {
+  "page": "analytics",
+  "t": "Articles vendus",
+  "what": "Le nombre total d'articles vendus.",
+  "how": "La somme des quantités choisies au scan sur la période, pour les 20 articles les plus vendus.",
+  "why": "Il mesure le volume vendu via la carte.",
+  "mots": "articles vendus",
+  "type": "exact"
+ },
+ "produits:revenue": {
+  "page": "analytics",
+  "t": "CA produits",
+  "what": "Le chiffre d'affaires des articles choisis au scan.",
+  "how": "Prix × quantité des 20 articles les plus vendus de la période. Il diffère du chiffre d'affaires, qui compte les montants encaissés.",
+  "why": "Il montre quels produits rapportent le plus.",
+  "mots": "ca produits",
+  "type": "exact"
+ },
+ "acquisition:new": {
+  "page": "analytics",
+  "t": "Nouveaux clients",
+  "what": "Les clients inscrits sur la période.",
+  "how": "Les cartes créées pendant la période choisie.",
+  "why": "Il mesure le recrutement de nouveaux clients.",
+  "mots": "clients inscrits sur la periode",
+  "type": "exact"
+ },
+ "acquisition:total": {
+  "page": "analytics",
+  "t": "Clients au total",
+  "what": "Toutes vos cartes de fidélité.",
+  "how": "Le nombre total de clients.",
+  "why": "La taille de votre base.",
+  "mots": "clients au total",
+  "type": "exact"
+ },
+ "sources": {
+  "page": "analytics",
+  "t": "Sources d'acquisition",
+  "what": "Par où vos nouveaux clients sont arrivés.",
+  "how": "La source enregistrée à l'inscription (QR code en caisse, réseaux sociaux, site, parrainage, import), pour les clients inscrits sur la période. Si personne ne s'est inscrit sur la période : tous vos clients.",
+  "why": "Pour savoir quel canal vous amène le plus de clients et y investir.",
+  "mots": "sources acquisition;origine des clients",
+  "type": "exact"
+ },
+ "places": {
+  "page": "analytics",
+  "t": "D'où viennent vos clients",
+  "what": "Les villes et quartiers de vos clients.",
+  "how": "D'après le code postal ou la ville donnés à l'inscription.",
+  "why": "Pour cibler une campagne de quartier, ou savoir jusqu'où votre commerce attire.",
+  "mots": "villes;communes;donnees geographiques",
+  "type": "exact"
+ },
+ "cards_active": {
+  "page": "card",
+  "t": "Cartes actives",
+  "what": "Les cartes de fidélité en circulation.",
+  "how": "Les cartes non supprimées. L'évolution compare les nouvelles cartes de la période avec celles de la période précédente.",
+  "why": "Il mesure combien de clients vous pouvez fidéliser et contacter.",
+  "mots": "cartes actives",
+  "type": "exact"
+ },
+ "qr_scans": {
+  "page": "card",
+  "t": "Scans QR code",
+  "what": "Les passages en caisse avec la carte.",
+  "how": "Chaque visite enregistrée en caisse sur la période, quelle que soit la façon de l'enregistrer.",
+  "why": "Il montre si la carte est vraiment utilisée.",
+  "mots": "scans qr code",
+  "type": "exact"
+ },
+ "rewards_used": {
+  "page": "card",
+  "t": "Récompenses utilisées",
+  "what": "Les récompenses remises sur la période.",
+  "how": "Chaque récompense de la carte validée en caisse sur la période compte une fois. Les récompenses de défis et de parrainage n'y sont pas.",
+  "why": "Il montre si vos récompenses motivent vos clients.",
+  "mots": "recompenses utilisees carte",
+  "type": "exact"
+ },
+ "auto:active": {
+  "page": "automations",
+  "t": "Scénarios actifs",
+  "what": "Les automatisations en marche.",
+  "how": "Le nombre de scénarios activés.",
+  "why": "Chaque scénario actif travaille pour vous, sans y penser.",
+  "mots": "scenarios actifs;automatisations actives",
+  "type": "exact"
+ },
+ "auto:reached": {
+  "page": "automations",
+  "t": "Clients touchés",
+  "what": "Les messages envoyés par vos automatisations.",
+  "how": "Le nombre de messages partis sur la période.",
+  "why": "Il montre l'activité de vos automatisations.",
+  "mots": "clients touches automatisations",
+  "type": "exact"
+ },
+ "auto:open_rate": {
+  "page": "automations",
+  "t": "Taux d'ouverture",
+  "what": "La part des clients qui ont ouvert leur carte après un message automatique.",
+  "how": "Une ouverture = la carte ouverte dans les 72 h suivant l'envoi.",
+  "why": "Il dit si vos messages automatiques intéressent vos clients.",
+  "mots": "taux ouverture automatisations",
+  "type": "estimation"
+ },
+ "auto:click_rate": {
+  "page": "automations",
+  "t": "Taux de clic",
+  "what": "La part des messages dont le lien a été ouvert.",
+  "how": "Les clics sur le lien du message divisés par les messages envoyés.",
+  "why": "Il mesure l'intérêt pour l'offre.",
+  "mots": "taux de clic",
+  "type": "exact"
+ },
+ "autopilot": {
+  "page": "campaigns",
+  "t": "Autopilot",
+  "what": "FidClic IA prépare une campagne chaque jour et une chaque semaine.",
+  "how": "Chaque jour : les clients dont c'est le moment (habitués en retard, leur jour habituel, nouveaux après une semaine). Chaque semaine : un grand groupe. Vos limites par client et les clients contactés ces 3 derniers jours sont respectés.",
+  "why": "Vos campagnes sont prêtes sans y passer de temps ; rien ne part sans votre validation.",
+  "mots": "autopilot",
+  "type": "estimation"
+ },
+ "evolution": {
+  "page": "analytics",
+  "t": "L'évolution en %",
+  "what": "La différence avec la période d'avant.",
+  "how": "(Maintenant − avant) ÷ avant × 100, arrondi. « N derniers jours » est comparé à la même durée juste avant ; « Ce mois-ci », un mois ou des dates précises le sont aux mêmes dates du mois d'avant (arrêtées à la même heure si la période n'est pas finie). Sans chiffre avant, aucun % n'est affiché.",
+  "mots": "evolution;pourcentage;hausse;baisse;comparaison;periode precedente;previous period;compared;vs",
+  "type": "exact"
+ },
+ "etablissement": {
+  "page": "dashboard",
+  "t": "Les chiffres d'un établissement",
+  "what": "Ce qui compte quand un seul établissement est choisi.",
+  "how": "Une visite compte là où la carte a été scannée. Un client compte dans un établissement s'il y est venu ou s'y est inscrit : il peut donc compter dans deux établissements, et leur somme dépasser le total.",
+  "mots": "etablissement;boutique;magasin;store",
+  "type": "exact"
+ },
+ "frequentation": {
+  "page": "analytics",
+  "t": "Fréquentation moyenne par jour",
+  "what": "Le nombre de visites d'un jour d'ouverture habituel.",
+  "how": "Pour chaque jour de la semaine : la moyenne de ses visites sur les 8 dernières semaines, sans les jours de fermeture ni les jours fériés (un jour de la semaine compte s'il a eu des visites au moins 3 fois). Puis la moyenne de ces jours de la semaine entre eux : c'est un jour d'ouverture moyen, pas la moyenne du week-end.",
+  "mots": "visites par jour;visites par jour en moyenne;moyenne par jour;moyenne quotidienne;frequentation moyenne;daily average;average visits;visites moyennes;moyenne visites;average daily;average",
+  "type": "exact"
+ },
+ "prevision": {
+  "page": "insights",
+  "t": "Prévision d'affluence",
+  "what": "Les visites attendues les 7 prochains jours.",
+  "how": "La moyenne de ce jour de la semaine sur les 8 dernières semaines (jours ouverts, hors fériés). Elle est corrigée par la pluie si votre historique permet de la mesurer, et par les jours fériés passés. Un événement local est signalé mais ne change pas le chiffre. « Forte affluence » : au moins 20 % au-dessus de la moyenne.",
+  "mots": "prevision;affluence prevue;forte affluence;forecast;visites prevues;meteo",
+  "type": "estimation"
+ },
+ "gain_estime": {
+  "page": "insights",
+  "t": "Gain estimé d'une recommandation",
+  "what": "Les « +N visites » et « +X € » d'une idée.",
+  "how": "Visites = la somme, sur chaque client visé, de sa chance de revenir. Euros = cette chance × son panier moyen (le vôtre s'il n'est jamais venu). Le taux utilisé par client dépend de sa dernière visite : moins de 30 jours → 30 %, 30 à 60 → 17,5 %, 60 à 90 → 12,5 %, plus de 90 ou jamais → 7,5 %. Ce sont des taux fixes, pas mesurés chez vous. C'est une estimation, jamais une promesse, et elle ne retire pas ceux qui seraient venus de toute façon.",
+  "mots": "gain estime;visites supplementaires;visites en plus;additional visits;estimated gain;impact estime;potentiel;expected visits;gain recommandation;visites estimees",
+  "type": "estimation"
+ },
+ "classement": {
+  "page": "insights",
+  "t": "L'ordre des recommandations",
+  "what": "Pourquoi une idée est avant une autre.",
+  "how": "Le gain estimé en euros, multiplié selon ce que vous faites d'habitude : idées ouvertes, écartées, résultats mesurés chez vous et chez des commerces comme le vôtre (180 derniers jours), et ce que vous avez demandé à FidClic IA de favoriser ou d'éviter.",
+  "mots": "classement;ordre des recommandations;priorite;pourquoi en premier;pourquoi cette idee",
+  "type": "estimation"
+ },
+ "croissance": {
+  "page": "ai",
+  "t": "Potentiel de croissance",
+  "what": "Ce que les prochaines campagnes conseillées pourraient ajouter.",
+  "how": "Les 3 premières campagnes conseillées pour 7 jours, 6 pour 30 jours, toutes pour 90 ; chaque client visé compté une seule fois. Euros = panier du client × sa chance de revenir. Le % = ces euros ÷ votre chiffre d'affaires des 30 derniers jours ramené à la durée. Nouveaux clients = les inscriptions des 30 derniers jours ramenées à la durée. « Taux de fidélisation » = les clients venus une fois qui devraient revenir ÷ vos clients venus au moins deux fois. Le taux utilisé par client dépend de sa dernière visite : moins de 30 jours → 30 %, 30 à 60 → 17,5 %, 60 à 90 → 12,5 %, plus de 90 ou jamais → 7,5 %. Ce sont des taux fixes, pas mesurés chez vous.",
+  "mots": "potentiel de croissance;croissance;growth;chiffre affaires estime;clients reactives;taux de fidelisation",
+  "type": "estimation"
+ },
+ "opportunite": {
+  "page": "insights",
+  "t": "Le potentiel d'une opportunité",
+  "what": "Le « +X € » d'une opportunité détectée.",
+  "how": "Pour un groupe de clients : panier de chacun × sa chance de revenir. Pour une forte affluence : visites prévues au-dessus de la moyenne × votre panier moyen. Pour un panier en baisse : la baisse × les visites des 15 derniers jours. Le taux utilisé par client dépend de sa dernière visite : moins de 30 jours → 30 %, 30 à 60 → 17,5 %, 60 à 90 → 12,5 %, plus de 90 ou jamais → 7,5 %. Ce sont des taux fixes, pas mesurés chez vous.",
+  "mots": "opportunite;opportunites detectees",
+  "type": "estimation"
+ },
+ "activite": {
+  "page": "ai",
+  "t": "Analyse de votre activité",
+  "what": "Visites, chiffre d'affaires, clients actifs et panier sur 7, 30 ou 90 jours.",
+  "how": "Les N derniers jours, jusqu'à maintenant, comparés aux N jours juste avant. « Clients actifs » = clients différents venus au moins une fois dans ces jours.",
+  "mots": "clients actifs;activite",
+  "type": "exact"
+ },
+ "derniere_fois": {
+  "page": "insights",
+  "t": "« La dernière fois : +X € »",
+  "what": "Ce qu'a donné le dernier envoi de cette idée.",
+  "how": "Avec au moins 30 clients témoins : (dépense par client contacté − dépense par client témoin) × clients contactés. Sinon « ≈ » : les clients revenus en plus de ceux que leurs habitudes des 180 derniers jours annonçaient. En euros dès 100 €, sinon en clients. Le résultat se lit à la fin de la campagne.",
+  "mots": "derniere fois;dernier envoi",
+  "type": "estimation"
+ },
+ "a_risque": {
+  "page": "customers",
+  "t": "Clients qui décrochent",
+  "what": "Des habitués qui ne viennent plus.",
+  "how": "Au moins 4 visites, plus de 45 jours d'absence, et une absence plus de deux fois plus longue que leur rythme habituel.",
+  "mots": "clients a risque;decrochent;at risk;a risque",
+  "type": "exact"
+ },
+ "une_visite": {
+  "page": "customers",
+  "t": "Pas revenus après la 1ère visite",
+  "what": "Les clients venus une seule fois et qui auraient dû revenir.",
+  "how": "Une seule visite, et une absence plus longue que 1,5 fois le rythme habituel de votre commerce (ou que « Bientôt perdu », 31 jours, s'il est plus court), jusqu'à « Dormant » (90 jours).",
+  "mots": "pas revenus;premiere visite;une visite;one visit;seconde visite",
+  "type": "exact"
+ },
+ "en_retard": {
+  "page": "customers",
+  "t": "Habitués en retard",
+  "what": "Des clients réguliers qui ont dépassé leur rythme.",
+  "how": "Au moins 3 visites sur 3 jours différents, et la période où on les attendait est passée, sans qu'ils aient encore décroché.",
+  "mots": "habitues en retard;en retard;late",
+  "type": "estimation"
+ },
+ "moins_souvent": {
+  "page": "customers",
+  "t": "Viennent moins souvent",
+  "what": "Des habitués qui ralentissent.",
+  "how": "Au moins 7 visites ; le temps entre leurs 3 dernières visites est au moins 1,5 fois plus long qu'avant.",
+  "mots": "viennent moins souvent;ralentissent",
+  "type": "estimation"
+ },
+ "rythme": {
+  "page": "customers",
+  "t": "Rythme et prochaine visite d'un client",
+  "what": "Tous les combien un client vient, et quand on l'attend.",
+  "how": "Le temps médian entre ses 10 dernières visites, rapproché du rythme habituel de votre commerce quand il en a peu. Prochaine visite = sa dernière visite + ce rythme, plus ou moins sa régularité. Il faut 3 visites sur 3 jours différents. La confiance monte avec le nombre de visites et leur régularité (entre 5 et 95 %).",
+  "mots": "rythme;prochaine visite;attendu;confiance;next visit;attendus de toute facon",
+  "type": "estimation"
+ },
+ "panier_client": {
+  "page": "customers",
+  "t": "Panier d'un client",
+  "what": "Ce qu'un client dépense d'habitude.",
+  "how": "Dans sa fiche « Profil » : la médiane de ses visites payées. Dans l'onglet « Historique » : sa dépense totale ÷ ses visites. Les deux peuvent différer.",
+  "mots": "panier du client;panier habituel;panier median",
+  "type": "exact"
+ },
+ "gros_paniers": {
+  "page": "customers",
+  "t": "Gros paniers",
+  "what": "Les clients qui dépensent plus que la moyenne.",
+  "how": "Page Clients : un panier au moins 1,5 fois la moyenne de vos clients. Segmentation : un panier de plus de 20 €.",
+  "mots": "gros paniers;gros panier",
+  "type": "exact"
+ },
+ "locaux": {
+  "page": "customers",
+  "t": "Clients locaux",
+  "what": "Les clients proches de votre commerce.",
+  "how": "À 5 km ou moins à vol d'oiseau, d'après leur position ou leur code postal (donc approximatif). Insights, lui, compte à 2 km.",
+  "mots": "clients locaux;proximite;a moins de;km",
+  "type": "estimation"
+ },
+ "anniversaires": {
+  "page": "customers",
+  "t": "Anniversaires",
+  "what": "Les clients à fêter.",
+  "how": "D'après la date de naissance donnée à l'inscription, à l'heure de Paris : ce mois-ci sur Clients et Segmentation ; les 7 prochains jours dans les idées, les 30 prochains dans les actions.",
+  "mots": "anniversaires;anniversaire;birthday;birthdays",
+  "type": "exact"
+ },
+ "ventes_periode": {
+  "page": "customers",
+  "t": "Ventes du … au … (page Clients)",
+  "what": "Ce qu'ont dépensé les clients de la liste entre deux dates.",
+  "how": "Chiffre d'affaires = la somme des montants des visites entre ces dates, jours entiers à l'heure de Paris. Panier moyen = cette somme ÷ leurs visites.",
+  "mots": "ventes du au;ventes periode clients",
+  "type": "exact"
+ },
+ "seg_total": {
+  "page": "segmentation",
+  "t": "Clients total (Segmentation)",
+  "what": "Vos clients, et l'évolution de vos inscriptions.",
+  "how": "Le chiffre est le nombre de clients. Son % ne compare pas ce total : il compare les inscriptions des 30 derniers jours avec celles des 30 jours d'avant. C'est pourquoi il peut baisser alors que votre nombre de clients monte.",
+  "mots": "clients total segmentation",
+  "type": "exact"
+ },
+ "seg_actifs": {
+  "page": "segmentation",
+  "t": "Segments actifs",
+  "what": "Les segments qui contiennent des clients.",
+  "how": "Vos segments et les modèles proposés qui ont au moins un client, sur l'ensemble des segments et modèles affichés.",
+  "mots": "segments actifs",
+  "type": "exact"
+ },
+ "seg_campagnes": {
+  "page": "segmentation",
+  "t": "Campagnes ciblées",
+  "what": "Les campagnes envoyées à un segment.",
+  "how": "Les campagnes des 30 derniers jours envoyées à un segment (pas à tous). Le % compare le chiffre d'affaires des destinataires dans les 15 jours après l'envoi, avec celui des 30 jours d'avant.",
+  "mots": "campagnes ciblees",
+  "type": "exact"
+ },
+ "seg_potentiel": {
+  "page": "segmentation",
+  "t": "Potentiel d'un segment",
+  "what": "Le « X € de potentiel » d'un segment.",
+  "how": "Pour chaque client du segment : son panier moyen × sa chance de revenir d'après sa dernière visite (moins de 30 jours 30 %, 30 à 60 18 %, 60 à 90 12 %, plus de 90 ou jamais 8 % — taux fixes, pas mesurés chez vous). Faible / Moyen / Élevé / Très élevé : ce potentiel face à une semaine moyenne de chiffre d'affaires (5, 15 et 30 %).",
+  "mots": "potentiel segment;potentiel de ca;meilleur segment;tres eleve",
+  "type": "estimation"
+ },
+ "seg_modeles": {
+  "page": "segmentation",
+  "t": "Les segments proposés",
+  "what": "La règle de chaque segment tout prêt.",
+  "how": "Inactifs : plus longtemps sans visite que « Client actif » (30 jours par défaut). Fidèles : plus de 5 visites et une dans les 90 derniers jours. Nouveaux : inscrits depuis moins de 30 jours. Locaux : à moins de 5 km. Gros paniers : plus de 20 €. Habitués : plus de 3 visites et une dans les 30 derniers jours. « Fidèles » n'a donc pas la même règle qu'ailleurs.",
+  "mots": "segments proposes;modeles de segments;clients fideles segmentation;segment",
+  "type": "exact"
+ },
+ "conversion": {
+  "page": "campaigns",
+  "t": "Conversion d'une campagne",
+  "what": "La part des destinataires venus acheter.",
+  "how": "Les destinataires différents passés en caisse pendant la campagne ÷ les destinataires, en %.",
+  "mots": "conversion;taux de conversion",
+  "type": "exact"
+ },
+ "duree_campagne": {
+  "page": "campaigns",
+  "t": "La durée de mesure d'une campagne",
+  "what": "Jusqu'à quand une visite compte pour une campagne.",
+  "how": "Jusqu'à la date de fin de la campagne, 90 jours au plus ; 21 jours si elle n'a pas de date. Les campagnes d'avant ce réglage (décembre 2026) gardent 15 jours.",
+  "mots": "duree de la campagne;fenetre;21 jours;15 jours;window",
+  "type": "exact"
+ },
+ "vraiment": {
+  "page": "analytics",
+  "t": "Ce que FidClic vous rapporte vraiment",
+  "what": "Le gain de vos messages, une fois retirés ceux qui seraient venus quand même.",
+  "how": "Les messages de la période dont la campagne est terminée. Avec au moins 30 clients témoins : (dépense par client contacté − par client témoin) × clients contactés. Sinon « ≈ » d'après les habitudes des 180 derniers jours. Ce chiffre ne s'additionne pas avec le CA FidClic.",
+  "mots": "rapporte vraiment",
+  "type": "estimation"
+ },
+ "produits_retour": {
+  "page": "analytics",
+  "t": "Produits qui font revenir",
+  "what": "Aimant, Neutre ou One-shot, et « X clients sur 10 reviennent ».",
+  "how": "Sur 2 ans d'achats : les clients revenus dans la fenêtre (deux fois le rythme de votre commerce, entre 7 et 180 jours, ou votre valeur), en tenant compte du mois, des offres et de l'établissement. Aimant : au moins 1,1 fois plus de retours avec ce produit, sans doute possible ; One-shot : 0,9 fois ou moins. Il faut 30 clients acheteurs. Recalculé chaque semaine.",
+  "mots": "produits qui font revenir;aimant;one shot;one-shot;sur 10 reviennent",
+  "type": "estimation"
+ },
+ "auto_reveil": {
+  "page": "automations",
+  "t": "Potentiel de réactivation",
+  "what": "Le « +X % » de la relance des inactifs.",
+  "how": "La part de vos relances passées suivies d'une visite dans les 21 jours (dès 20 messages, sinon celle de commerces comme le vôtre). Elle compte aussi ceux qui seraient venus quand même. Clients estimés = clients concernés × ce taux ; revenu = ces clients × leur panier moyen.",
+  "mots": "potentiel de reactivation;clients estimes reactives;revenu potentiel",
+  "type": "estimation"
+ },
+ "auto_cibles": {
+  "page": "automations",
+  "t": "Clients ciblés et joignables",
+  "what": "Qui une automatisation peut toucher.",
+  "how": "Ciblés : les clients qui remplissent le ciblage aujourd'hui, sans vérifier encore le déclencheur. Joignables : ceux dont la carte est dans le Wallet ou qui ont accepté les notifications.",
+  "mots": "clients cibles;clients joignables;joignables",
+  "type": "exact"
+ },
+ "parrainages": {
+  "page": "referral",
+  "t": "Parrainages réalisés",
+  "what": "Les filleuls inscrits sur la période.",
+  "how": "Chaque filleul inscrit compte, même « En attente » de sa première visite. Parrains actifs = les parrains différents. Comparé à la même durée juste avant.",
+  "mots": "parrainages;parrainages realises;parrains actifs;referrals;filleuls",
+  "type": "exact"
+ },
+ "parrainage_ca": {
+  "page": "referral",
+  "t": "CA généré via parrainage",
+  "what": "Ce qu'ont dépensé vos filleuls.",
+  "how": "La dépense totale de tous vos filleuls depuis leur inscription, dans tous vos établissements : elle ne change pas avec les dates. Dans le CA FidClic, seules les visites de la période comptent.",
+  "mots": "ca genere via parrainage",
+  "type": "exact"
+ },
+ "geo_zones": {
+  "page": "geolocation",
+  "t": "Zones et clients autour de vous",
+  "what": "D'où viennent vos clients.",
+  "how": "La distance à vol d'oiseau entre votre commerce et le client (sa position, sinon son code postal) : zone 1 jusqu'à 5 km, zone 2 jusqu'à 15, zone 3 jusqu'à 30. Les temps de trajet supposent 30 km/h en voiture, 15 à vélo, 4,5 à pied : ce n'est pas un vrai itinéraire. Si personne n'est venu sur la période, tous les clients sont affichés.",
+  "mots": "zones;zone de chalandise;temps de trajet;distance;catchment",
+  "type": "estimation"
+ },
+ "geo_resultats": {
+  "page": "automations",
+  "t": "Résultats de la géolocalisation",
+  "what": "Envoyés, clics et visites d'une automatisation de géolocalisation.",
+  "how": "Envoyés : les messages partis. Visites : les messages suivis d'une visite dans les 24 heures. « Clients détectés » : ceux qui ont ouvert leur carte près de votre commerce ces 7 derniers jours.",
+  "mots": "geolocalisation resultats;clients detectes",
+  "type": "exact"
+ },
+ "catalogue": {
+  "page": "catalogue",
+  "t": "Les chiffres du catalogue",
+  "what": "Ventes, chiffre d'affaires et prix de vos produits.",
+  "how": "Seulement les produits choisis au scan. Ventes = quantités ; CA produits = prix × quantité ; Prix moyen = la moyenne des prix de vos produits actifs ; Prix moyen vendu = CA produits ÷ articles vendus. « N produits font 80 % de vos ventes » = le plus petit nombre de produits qui font 80 % des quantités.",
+  "mots": "catalogue;prix moyen;prix moyen vendu;80 %;produits actifs;produits vendus",
+  "type": "exact"
+ },
+ "points": {
+  "page": "card",
+  "t": "Points, tampons et cagnotte",
+  "what": "Comment un client gagne sur sa carte.",
+  "how": "Tampons : 1 par visite (multiplié avec « Plusieurs personnes »). Points par euro : montant × vos points par euro, arrondi. Points par visite : votre nombre fixe. Cagnotte : votre % du montant. Les valeurs sont celles de votre carte.",
+  "mots": "points;tampons;cagnotte;cashback;stamps",
+  "type": "exact"
+ },
+ "encore": {
+  "page": "card",
+  "t": "« Encore N » avant la récompense",
+  "what": "Ce qu'il manque pour la prochaine récompense.",
+  "how": "Tampons : le nombre de cases de la carte − les tampons sur la carte en cours (pas toutes les visites). Points : le prix de la récompense − le solde. La récompense se prend à la visite d'après celle qui la fait gagner.",
+  "mots": "prochaine recompense;recompense debloquee",
+  "type": "exact"
+ },
+ "historique": {
+  "page": "history",
+  "t": "Les chiffres de l'Historique",
+  "what": "Scans, récompenses, nouveaux clients et messages affichés.",
+  "how": "Sur les dates choisies (21 derniers jours au départ), comparées à la même durée juste avant. « Messages affichés » = les fois où un client a ouvert sa carte pendant qu'un message y était affiché : pas les messages envoyés.",
+  "mots": "historique;messages affiches",
+  "type": "exact"
+ },
+ "objectif_manque": {
+  "page": "insights",
+  "t": "« Il vous manque X € »",
+  "what": "Ce qui reste pour atteindre votre objectif.",
+  "how": "L'objectif que vous avez fixé − le chiffre d'affaires depuis le 1er du mois, jamais moins de 0.",
+  "mots": "il vous manque",
+  "type": "exact"
+ },
+ "meilleur_jour": {
+  "page": "insights",
+  "t": "Votre meilleur jour",
+  "what": "Le jour de la semaine le plus fort.",
+  "how": "Sur 8 semaines : la moyenne de visites de chaque jour de la semaine (jours où vous avez eu des visites). L'écart « +X % » = ce jour face à la moyenne des autres jours. Il faut 20 visites en tout.",
+  "mots": "meilleur jour;best day;plus performant;jour le plus fort",
+  "type": "exact"
+ },
+ "carte_notifications": {
+  "page": "insights",
+  "t": "« % ont activé les notifications »",
+  "what": "La part des clients joignables par notification du navigateur.",
+  "how": "Les clients qui ont accepté les notifications web ÷ tous vos clients. Les cartes dans Apple ou Google Wallet, joignables aussi, n'y sont pas comptées.",
+  "mots": "active les notifications",
+  "type": "exact"
+ },
+ "forfait": {
+  "page": "settings",
+  "t": "Utilisation de votre offre",
+  "what": "Ce que vous avez consommé de votre abonnement.",
+  "how": "Pour tout le compte : cartes créées et campagnes envoyées depuis le 1er du mois ; clients actifs = venus (ou inscrits) dans les 12 derniers mois ; notifications délivrées ce mois-ci. Le % = utilisé ÷ limite de votre offre.",
+  "mots": "utilisation de votre offre;quota;limite;abonnement",
+  "type": "exact"
+ },
+ "cartes_perdues": {
+  "page": "dashboard",
+  "t": "Cartes supprimées ces dernières 24 h",
+  "what": "Les clients qui ont retiré leur carte.",
+  "how": "Les cartes supprimées ou retirées du Wallet ces dernières 24 heures et pas remises, quand le Wallet nous l'a signalé.",
+  "mots": "cartes supprimees;cartes retirees",
+  "type": "exact"
+ },
+ "cartes_wallet": {
+  "page": "customers",
+  "t": "Où est la carte de vos clients",
+  "what": "Dans quel Wallet chaque client garde sa carte.",
+  "how": "Apple, Google ou Samsung Wallet quand le téléphone nous l'a confirmé ; « retirée » quand il nous a signalé son retrait ; « téléchargée, jamais installée » quand le fichier a été pris sans que la carte apparaisse ; « jamais ajoutée » sinon.",
+  "mots": "cartes wallet;apple wallet;google wallet;samsung wallet;carte retiree",
+  "type": "exact"
+ }
+}

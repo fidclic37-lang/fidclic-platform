@@ -144,6 +144,7 @@ const LoyaltyCardPage = lazyPage(() => import('./pages/LoyaltyCardPage'));
 // const LoyaltyCardPageLegacy = lazyPage(() => import('./pages/LoyaltyCardPageLegacy'));
 const ComingSoonPage = lazyPage(() => import('./pages/ComingSoonPage'));
 const HelpPage = lazyPage(() => import('./pages/HelpPage'));
+const CalculsPage = lazyPage(() => import('./pages/CalculsPage'));
 const GeolocationPage = lazyPage(() => import('./pages/GeolocationPage'));
 const ReferralPage = lazyPage(() => import('./pages/ReferralPage'));
 const AutomationsPage = lazyPage(() => import('./pages/AutomationsPage'));
@@ -522,6 +523,12 @@ function App() {
             <Route path="aide" element={
               <ProtectedRoute allowedRoles={['business_owner', 'administrateur', 'manager', 'staff', 'super_admin']}>
                 <HelpPage />
+              </ProtectedRoute>
+            } />
+            {/* « Comment c'est calculé » — every figure and its rule; the server keeps to the account's pages. */}
+            <Route path="aide/calculs" element={
+              <ProtectedRoute allowedRoles={['business_owner', 'administrateur', 'manager', 'staff', 'super_admin']} partialOk>
+                <CalculsPage />
               </ProtectedRoute>
             } />
             <Route path="campaigns" element={

@@ -603,6 +603,9 @@ export const ownerAPI = {
   // Besoin d'aide ? — the FAQ knowledge base is public; the assistant and the
   // conversation history are per-merchant.
   supportKb: () => api.get('/support/kb'),
+  // « Comment c'est calculé » — every figure, its rule, and the shop's own numbers
+  calculs: () => api.get('/owner/calculs'),
+  calcul: (key) => api.get(`/owner/calculs/${encodeURIComponent(key)}`),
   supportAsk: (message) => api.post('/owner/support/chat', { message }),
   supportHistory: (limit = 12) => api.get('/owner/support/chat', { params: { limit } }),
   // Historique — the merged activity feed, its four figures, its filter
