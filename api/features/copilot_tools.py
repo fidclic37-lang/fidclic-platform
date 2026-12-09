@@ -36,6 +36,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from features import copilot_memory as CM
+from features import period as P
 from features import store_scope as S
 
 _db = None
@@ -110,13 +111,22 @@ def _period(args: Dict[str, Any], now: datetime) -> Dict[str, Any]:
             raise ToolError(f"{MAX_SPAN_DAYS} jours au plus.")
         if a > (now.astimezone(PARIS).date() + timedelta(days=1)):
             raise ToolError("Cette période est dans le futur.")
+        label = f"du {a.strftime('%d/%m/%Y')} au {b.strftime('%d/%m/%Y')}"
+        today = now.astimezone(PARIS).date()
+        if a <= today and (today - a).days < P.MAX_DAYS:
+            # Analyses' own calendar period: the same slice one month earlier,
+            # « à la même heure » when it holds today
+            sp = P.span(date_from=a.isoformat(), date_to=b.isoformat(), now=now)
+            whole = P.last_instant(sp.prev_end.astimezone(PARIS).date()) if b >= today else None
+            return {"label": label, "start": sp.start, "end": sp.end, "prev_start": sp.prev_start,
+                    "prev_end": sp.prev_end, "prev_whole_end": whole}
         start = datetime(a.year, a.month, a.day, tzinfo=PARIS).astimezone(timezone.utc)
         end = datetime(b.year, b.month, b.day, 23, 59, 59, tzinfo=PARIS).astimezone(timezone.utc)
         span = end - start
-        return {"label": f"du {a.strftime('%d/%m/%Y')} au {b.strftime('%d/%m/%Y')}", "start": start, "end": end,
+        return {"label": label, "start": start, "end": end, "prev_whole_end": None,
                 "prev_start": start - span - timedelta(seconds=1), "prev_end": start - timedelta(seconds=1)}
     per = K.period_of(str(args.get("periode") or "30 derniers jours"), now)
-    out = {k: per[k] for k in ("label", "start", "end", "prev_start", "prev_end")}
+    out = {k: per[k] for k in ("label", "start", "end", "prev_start", "prev_end", "prev_whole_end")}
     # A period that stops at a Paris midnight (« le mois dernier », « hier »)
     # ends the millisecond before it: its last day is its own, and a visit at
     # 00:00 on the 1st belongs to the new month (it was counted twice, and
@@ -188,8 +198,8 @@ def t_chiffres(c: Ctx, args: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, 
     out = {"periode": per["label"], **_iso_range(per), "visites": f["visits"], "chiffre_affaires_eur": f["revenue"],
            "panier_moyen_eur": f["basket"], "clients_venus": f["clients"], "nouveaux_clients": new,
            "evolution_visites_pct": f["delta_visits"], "evolution_ca_pct": f["delta_revenue"],
-           "periode_precedente": {"visites": f["previous"]["visits"], "chiffre_affaires_eur": f["previous"]["revenue"],
-                                  "panier_moyen_eur": f["previous"]["basket"]}}
+           **K.previous_block(per, *({"visites": x["visits"], "chiffre_affaires_eur": x["revenue"],
+                                      "panier_moyen_eur": x["basket"]} for x in (f["previous_whole"], f["previous"])))}
     if args.get("comparer_annee"):
         y = _year_before(per)
         fy = K.period_figures(c.tid, y, c.scope)
@@ -581,11 +591,16 @@ IMPACT_RULE = (
 
 
 def t_impact_fidclic(c: Ctx, args: Dict[str, Any]):
+    from features import copilot as K
     from features import fidclic_impact as FI
     from features import visit_days as VD
     per = _period(args, c.now)
-    tot, prev = VD.span_many(c.tid, c.scope, [(per["start"], per["end"]), (per["prev_start"], per["prev_end"])], c.now)
+    windows = [(per["start"], per["end"]), (per["prev_start"], per["prev_end"])]
+    if per.get("prev_whole_end"):
+        windows.append((per["prev_start"], per["prev_whole_end"]))
+    tot, prev, *rest = VD.span_many(c.tid, c.scope, windows, c.now)
     imp, pimp = tot.impact(), prev.impact()
+    wimp = rest[0].impact() if rest else pimp
     names = {k: label for k, label, _ in FI.SOURCES}
     revenue = round(tot.revenue, 2)
     rows = [{"source": names[k], "ca_eur": s["revenue"], "visites": s["visits"]}
@@ -597,8 +612,7 @@ def t_impact_fidclic(c: Ctx, args: Dict[str, Any]):
              "ca_total_eur": revenue, "visites_total": tot.n,
              "part_du_ca_pct": round(imp["revenue"] / revenue * 100) if revenue else 0,
              "attendus_de_toute_facon": {"ca_eur": imp["attendus"]["revenue"], "visites": imp["attendus"]["visits"]},
-             "periode_precedente": {**_iso_range({"start": per["prev_start"], "end": per["prev_end"]}),
-                                    "ca_fidclic_eur": pimp["revenue"], "visites_fidclic": pimp["visits"]},
+             **K.previous_block(per, *({"ca_fidclic_eur": x["revenue"], "visites_fidclic": x["visits"]} for x in (wimp, pimp))),
              "evolution_pct": delta, "regle": IMPACT_RULE},
             {"label": f"Impact FidClic ({per['label']})", "to": "/dashboard/analytics"})
 

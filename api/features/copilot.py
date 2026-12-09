@@ -66,6 +66,7 @@ from auth import require_role
 from features import copilot_memory as CM
 from features import copilot_tools as CT
 from features import store_scope as S
+from features import period as P
 from models import TokenData
 from services import playbooks as PB
 
@@ -155,21 +156,34 @@ _UNITS = {"jour": 1, "jours": 1, "j": 1, "semaine": 7, "semaines": 7, "mois": 30
 
 
 def period_of(message: str, at: datetime) -> Dict[str, Any]:
-    """{label, start, end, prev_start, prev_end, explicit}: the window the
-    merchant asked about, and the same length just before it to compare."""
+    """{label, start, end, prev_start, prev_end, prev_whole_end, explicit}: the
+    window the merchant asked about, and the one it is compared with — the
+    windows Analyses reads (features/period), so both say the same figure.
+
+    A period that holds today is compared « à la même heure » (prev_end);
+    `prev_whole_end` is then the end of that day: what Analyses shows for those
+    dates (Royal Trim, 2026-12-09: « 207 visites le mois précédent » where
+    Analyses reads 213 on 1–9 novembre). None when nothing is cut."""
     m = _fold(message)
     local = at.astimezone(PARIS)
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    def out(label, start, end, prev_start=None, prev_end=None, explicit=True):
+    def out(label, start, end, prev_start=None, prev_end=None, explicit=True, cut=False):
         span = end - start
+        prev_end = prev_end or start
         return {"label": label, "start": start.astimezone(timezone.utc), "end": end.astimezone(timezone.utc),
                 "prev_start": (prev_start or (start - span)).astimezone(timezone.utc),
-                "prev_end": (prev_end or start).astimezone(timezone.utc), "explicit": explicit}
+                "prev_end": prev_end.astimezone(timezone.utc),
+                "prev_whole_end": P.last_instant(prev_end.astimezone(PARIS).date()) if cut else None,
+                "explicit": explicit}
+
+    def last_days(label, days, explicit=True):
+        sp = P.span(days, now=at)               # Paris days, today the last one: Analyses' own window
+        return out(label, sp.start, sp.end, sp.prev_start, sp.prev_end, explicit)
 
     if re.search(r"aujourd|\bce jour\b|\btoday\b|\bce matin\b|\bce soir\b", m):
         # today so far, against yesterday at the same hour
-        return out("aujourd'hui", midnight, local, midnight - timedelta(days=1), local - timedelta(days=1))
+        return out("aujourd'hui", midnight, local, midnight - timedelta(days=1), local - timedelta(days=1), cut=True)
     if re.search(r"avant[- ]hier|day before yesterday", m):
         d = midnight - timedelta(days=2)
         return out("avant-hier", d, d + timedelta(days=1))
@@ -183,7 +197,7 @@ def period_of(message: str, at: datetime) -> Dict[str, Any]:
         if asked > MAX_WORDS_DAYS:
             # Read 2 years and say so: « les 999 derniers ans » over 2 years of
             # data told the merchant a figure for a period never read (2026-12-09).
-            return out("les 2 dernières années (2 ans au plus)", local - timedelta(days=days), local)
+            return last_days("les 2 dernières années (2 ans au plus)", days)
         unit = {"j": "jour", "jours": "jour", "semaines": "semaine", "ans": "an", "annees": "an", "annee": "an",
                 "day": "jour", "days": "jour", "week": "semaine", "weeks": "semaine", "month": "mois",
                 "months": "mois", "year": "an", "years": "an"}.get(hit.group(2), hit.group(2))
@@ -194,13 +208,13 @@ def period_of(message: str, at: datetime) -> Dict[str, Any]:
             label = f"les {n} dernières semaines" if n > 1 else "la dernière semaine"
         if unit == "an":
             label = f"les {n} dernières années" if n > 1 else "la dernière année"
-        return out(label, local - timedelta(days=days), local)
+        return last_days(label, days)
     if re.search(r"semaine (derniere|passee|precedente)|\b(last|previous|past) week\b", m):
         mon = midnight - timedelta(days=local.weekday())
         return out("la semaine dernière", mon - timedelta(days=7), mon)
     if re.search(r"cette semaine|la semaine en cours|\bthis week\b", m):
         mon = midnight - timedelta(days=local.weekday())
-        return out("cette semaine", mon, local, mon - timedelta(days=7), local - timedelta(days=7))
+        return out("cette semaine", mon, local, mon - timedelta(days=7), local - timedelta(days=7), cut=True)
     if re.search(r"mois (dernier|passe|precedent)|\b(last|previous|past) month\b", m):
         first = midnight.replace(day=1)
         prev_first = (first - timedelta(days=1)).replace(day=1)
@@ -208,14 +222,13 @@ def period_of(message: str, at: datetime) -> Dict[str, Any]:
         return out("le mois dernier", prev_first, first, before, prev_first)
     if re.search(r"ce mois|mois en cours|\bthis month\b", m):
         # this month so far, against the same days of last month
-        first = midnight.replace(day=1)
-        prev_first = (first - timedelta(days=1)).replace(day=1)
-        return out("ce mois-ci", first, local, prev_first, min(prev_first + (local - first), first))
+        sp = P.span(date_from=midnight.date().replace(day=1).isoformat(), date_to=midnight.date().isoformat(), now=at)
+        return out("ce mois-ci", sp.start, sp.end, sp.prev_start, sp.prev_end, cut=True)
     if re.search(r"\bsemaine\b|\bweek\b", m):
-        return out("les 7 derniers jours", local - timedelta(days=7), local)
+        return last_days("les 7 derniers jours", 7)
     if re.search(r"\bannee\b|\b12 mois\b|\byear\b", m):
-        return out("les 12 derniers mois", local - timedelta(days=365), local)
-    return out("les 30 derniers jours", local - timedelta(days=30), local, explicit=False)
+        return last_days("les 12 derniers mois", 365)
+    return last_days("les 30 derniers jours", 30, explicit=False)
 
 
 def period_figures(tid: str, per: Dict[str, Any], scope: Optional["S.Scope"] = None) -> Dict[str, Any]:
@@ -227,7 +240,34 @@ def period_figures(tid: str, per: Dict[str, Any], scope: Optional["S.Scope"] = N
     a = figs(_visits_between(tid, per["start"], per["end"], scope))
     b = figs(_visits_between(tid, per["prev_start"], per["prev_end"], scope))
     delta = lambda k: round((a[k] - b[k]) / b[k] * 100) if b[k] else None    # noqa: E731
-    return {**a, "delta_visits": delta("visits"), "delta_revenue": delta("revenue"), "previous": b}
+    # the period before, whole: its figures on Analyses. « previous » is cut at
+    # the hour of the question when today is in the period (the evolution's).
+    end = per.get("prev_whole_end")
+    whole = figs(_visits_between(tid, per["prev_start"], end, scope)) if end else b
+    return {**a, "delta_visits": delta("visits"), "delta_revenue": delta("revenue"), "previous": b, "previous_whole": whole}
+
+
+def prev_dates(per: Dict[str, Any]) -> Dict[str, str]:
+    """The first and last day of the period before: what to ask Analyses."""
+    day = lambda d: d.astimezone(PARIS).date().isoformat()          # noqa: E731
+    return {"du": day(per["prev_start"]), "au": day(per.get("prev_whole_end") or per["prev_end"] - timedelta(milliseconds=1))}
+
+
+def same_hour(per: Dict[str, Any]) -> Optional[str]:
+    """Until when the period before is compared — None when it is whole."""
+    if not per.get("prev_whole_end"):
+        return None
+    return per["prev_end"].astimezone(PARIS).strftime("%d/%m/%Y à %H h %M")
+
+
+def previous_block(per: Dict[str, Any], whole: Dict[str, Any], cut: Dict[str, Any]) -> Dict[str, Any]:
+    """The two figures of the period before, for the model: whole — the one to
+    give, Analyses shows it — and « à la même heure », behind the evolution."""
+    until = same_hour(per)
+    return {"periode_precedente": {**prev_dates(per), **whole},
+            **({"comparaison_a_la_meme_heure": {
+                "jusqu_a": until, **cut,
+                "note": "aujourd'hui n'est pas fini : les évolutions en % comparent à cette heure-là"}} if until else {})}
 
 
 def _p_mid(c: Dict[str, Any], at: datetime) -> float:
@@ -1405,7 +1445,8 @@ def _period_facts(shop, per: Dict[str, Any]) -> Dict[str, Any]:
             "visites": f["visits"], "chiffre_affaires_eur": f["revenue"], "panier_moyen_eur": f["basket"],
             "clients_venus": f["clients"], "evolution_visites_pct": f["delta_visits"],
             "evolution_ca_pct": f["delta_revenue"],
-            "periode_precedente": {"visites": f["previous"]["visits"], "chiffre_affaires_eur": f["previous"]["revenue"]}}
+            **previous_block(per, *({"visites": x["visits"], "chiffre_affaires_eur": x["revenue"]}
+                                    for x in (f["previous_whole"], f["previous"])))}
 
 
 _SYSTEM = (
@@ -1414,6 +1455,10 @@ _SYSTEM = (
     "La question porte sur la période de « periode_demandee » (aujourd'hui, 7 jours, ce mois…) : donne "
     "ses chiffres à elle et nomme-la ; les champs « _30j » ne servent que de contexte. Écris les montants "
     "au centime près à la française (12,50 €) et accorde les pluriels (1 visite, 2 visites). "
+    "Quand tu compares, donne les dates de la période précédente (« du 1er au 9 novembre ») et les chiffres "
+    "de « periode_precedente », ceux de la page Analyses. S'il y a « comparaison_a_la_meme_heure », "
+    "l'évolution en % est à la même heure, parce qu'aujourd'hui n'est pas fini : dis « à la même heure » et "
+    "donne ce chiffre-là aussi. "
     "Appuie-toi UNIQUEMENT sur les données JSON fournies : n'invente aucun chiffre, aucun client, "
     "aucun produit. Si une donnée manque, dis-le simplement. Ne promets jamais un résultat : parle "
     "d'estimations. Ne dis jamais que tu as envoyé ou créé quelque chose : le commerçant agit lui-même "
@@ -1447,7 +1492,13 @@ def _fallback(intents: List[str], facts: Dict[str, Any], recs_by_key: Dict[str, 
             line = f"{label[0].upper()}{label[1:]} : {_pl(n, 'visite', 'visites')} et {_eur_exact(ca)} de chiffre d'affaires"
             if n:
                 line += f", panier moyen {_eur_exact(p.get('panier_moyen_eur', facts.get('panier_moyen_eur') or 0))}"
-            parts.append(line + (f" ({'+' if ev >= 0 else ''}{ev} % vs la période précédente)." if ev is not None else "."))
+            before = p.get("periode_precedente") or {}
+            fr = lambda d: "/".join(reversed(str(d).split("-")))          # noqa: E731
+            versus = (f"du {fr(before['du'])} au {fr(before['au'])}" if before.get("du") and before.get("au")
+                      else "la période précédente")
+            if p.get("comparaison_a_la_meme_heure"):
+                versus += " à la même heure"
+            parts.append(line + (f" ({'+' if ev >= 0 else ''}{ev} % vs {versus})." if ev is not None else "."))
         elif r:
             parts.append(f"{r['title']} : impact estimé {', '.join(m['label'] for m in r['metrics'])}.")
     if not parts:
