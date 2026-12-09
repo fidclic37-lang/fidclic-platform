@@ -201,6 +201,20 @@ with mongomock.patch(servers=(("localhost", 27017),)):
         got = K.period_of(words, now)["label"]
         check(f"« {words} » → {label}", got == label, got)
 
+    # ------------------------------------------------------------------ a period longer than what is read
+    print("\nUne période plus longue que 2 ans dit ce qui est lu")
+    for words, label, days in (("last 999 years", "les 2 dernières années (2 ans au plus)", 730),
+                               ("mes chiffres des 5 dernières années", "les 2 dernières années (2 ans au plus)", 730),
+                               ("les 30 derniers mois", "les 2 dernières années (2 ans au plus)", 730),
+                               ("2 ans", "les 2 dernières années", 730),
+                               ("1 an", "la dernière année", 365),
+                               ("3 years", "les 2 dernières années (2 ans au plus)", 730),
+                               ("104 semaines", "les 104 dernières semaines", 728),
+                               ("0 jours", "le dernier jour", 1)):
+        per = K.period_of(words, now)
+        got = (per["label"], round((per["end"] - per["start"]).total_seconds() / 86400))
+        check(f"« {words} » → {label}, {days} days read", got == (label, days), got)
+
     # ------------------------------------------------------------------ month edges (Paris, DST)
     print("\n« Le mois dernier » finit le dernier jour du mois")
     P = dt.timezone(dt.timedelta(hours=1))          # Paris in winter (after 25 Oct 2026)
