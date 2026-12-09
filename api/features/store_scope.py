@@ -188,6 +188,16 @@ def is_multi(tid: str) -> bool:
     return len(T.stores(tid)) > 1
 
 
+class Pinned:
+    """A request that names one establishment, for the server acting for the
+    owner on a store with no browser request at hand (the Copilote's 7-day
+    plan preparing a store's step): `resolve` reads it like ?store=."""
+
+    def __init__(self, store: Optional[str]):
+        self.query_params = {"store": store} if store and store != ALL else {}
+        self.headers: Dict[str, str] = {}
+
+
 def sending_scope(token: TokenData, request: Optional[Request] = None) -> Scope:
     """The establishment a send is for: the one chosen in the menu. With
     several establishments, a send for « all of them » is refused — each

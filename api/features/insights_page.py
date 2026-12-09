@@ -1185,7 +1185,8 @@ def template(key: str, day: Optional[int] = None, request: Request = None,
 
 
 def template_body(key: str, day: Optional[int] = None, request: Request = None,
-                  source: Optional[str] = None, token_data: TokenData = None):
+                  source: Optional[str] = None, token_data: TokenData = None,
+                  scope: Optional["S.Scope"] = None):
     """What a campaign CTA pre-fills the composer with.
 
     When the template names an audience narrower than the composer's four
@@ -1194,7 +1195,8 @@ def template_body(key: str, day: Optional[int] = None, request: Request = None,
     was about.
     """
     tid = token_data.tenant_id
-    scope = S.resolve(token_data, request)
+    # a given scope: the server preparing a store's plan step (features/copilot.py)
+    scope = scope or S.resolve(token_data, request)
     if request is not None:                 # an owner opened it (not the Autopilot): the idea was taken up
         from features import reco_journal as RJ
         RJ.event(tid, key, "opened", source if isinstance(source, str) else None, scope.key)

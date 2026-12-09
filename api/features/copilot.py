@@ -66,6 +66,7 @@ from auth import require_role
 from features import copilot_memory as CM
 from features import copilot_tools as CT
 from features import store_scope as S
+from pymongo.errors import DuplicateKeyError
 from models import TokenData
 from services import playbooks as PB
 
@@ -90,7 +91,12 @@ def init(db):
     global _db
     _db = db
     try:
-        db.copilot_plans.create_index("tenant_id", unique=True)
+        # one 7-day plan per establishment (user, 2026-12-09); the old
+        # « one per shop » unique index would refuse a second store's plan
+        for name, ix in (db.copilot_plans.index_information() or {}).items():
+            if ix.get("unique") and [k for k, _ in ix.get("key", [])] == ["tenant_id"]:
+                db.copilot_plans.drop_index(name)
+        db.copilot_plans.create_index([("tenant_id", 1), ("store", 1)], unique=True)
         db.copilot_feedback.create_index([("tenant_id", 1), ("key", 1)])
         db.copilot_chats.create_index([("tenant_id", 1), ("at", -1)])
         db.copilot_cache.create_index("key", unique=True)
@@ -920,6 +926,27 @@ SHORT = {"relance_inactifs": "Relance inactifs", "offre_jour": "Offre spéciale"
          "analyse": "Analyse résultats"}
 
 
+def _store_key(scope) -> str:
+    """Whose plan: one establishment's id, or « all » — the whole shop, which
+    is the plan of a shop with a single establishment."""
+    return S.ALL if scope is None else scope.key
+
+
+def _plan_q(tid: str, key: Optional[str]) -> Dict[str, Any]:
+    """A plan's document. A plan saved before plans were per store has no
+    « store »: it is the whole shop's."""
+    if not key or key == S.ALL:
+        return {"tenant_id": tid, "store": {"$in": [None, S.ALL]}}
+    return {"tenant_id": tid, "store": key}
+
+
+def _scope_of(tid: str, key: Optional[str]):
+    """The scope a saved plan is for, read back by the daily Autopilot run."""
+    if not key or key == S.ALL:
+        return None
+    return S.resolve(type("T", (), {"tenant_id": tid, "role": "business_owner", "email": None})(), None, key)
+
+
 def _build_plan(shop, recs: List[Dict[str, Any]]) -> Dict[str, Any]:
     campaigns = [r for r in recs if r["kind"] == "campaign"][:3]
     setups = [r for r in recs if r["kind"] == "setup"][:1]
@@ -953,19 +980,32 @@ def _build_plan(shop, recs: List[Dict[str, Any]]) -> Dict[str, Any]:
     steps.append({"id": str(uuid.uuid4()), "offset": min(6, max(4, last + 2)), "key": "analyse",
                   "kind": "analysis", "campaign_id": None})
     steps.sort(key=lambda s: s["offset"])
-    return {"tenant_id": shop.tid, "start": shop.at.date().isoformat(), "steps": steps,
-            "updated_at": shop.at}
+    return {"tenant_id": shop.tid, "store": _store_key(shop.scope), "start": shop.at.date().isoformat(),
+            "steps": steps, "updated_at": shop.at}
 
 
 def _plan(shop, recs: List[Dict[str, Any]], rebuild: bool = False) -> Dict[str, Any]:
-    doc = _db.copilot_plans.find_one({"tenant_id": shop.tid}, {"_id": 0})
+    key = _store_key(shop.scope)
+    q = {"tenant_id": shop.tid, "store": key}
+    doc = _db.copilot_plans.find_one(_plan_q(shop.tid, key), {"_id": 0})
+    if doc and doc.get("store") is None:
+        # saved before plans were per store: the whole shop's, named so now —
+        # an equality query, which the upsert below can retry on a race
+        _db.copilot_plans.update_one({"tenant_id": shop.tid, "store": None}, {"$set": {"store": key}})
     expired = doc and date.fromisoformat(doc["start"]) + timedelta(days=7) <= shop.at.date()
     if not doc or expired or rebuild:
         fresh = _build_plan(shop, recs)
         fresh["autopilot"] = bool(doc and doc.get("autopilot"))
-        _db.copilot_plans.update_one({"tenant_id": shop.tid}, {"$set": fresh}, upsert=True)
-        doc = _db.copilot_plans.find_one({"tenant_id": shop.tid}, {"_id": 0})
+        try:
+            _db.copilot_plans.update_one(q, {"$set": fresh}, upsert=True)
+        except DuplicateKeyError:
+            pass                          # two first loads at once: the other one's plan is read below
+        doc = _db.copilot_plans.find_one(q, {"_id": 0})
     return doc
+
+
+def _save_steps(doc: Dict[str, Any], steps: List[Dict[str, Any]], **extra) -> None:
+    _db.copilot_plans.update_one(_plan_q(doc["tenant_id"], doc.get("store")), {"$set": {"steps": steps, **extra}})
 
 
 def _step_date(doc: Dict[str, Any], step: Dict[str, Any]) -> date:
@@ -1017,15 +1057,17 @@ def _prepare_step(shop, step: Dict[str, Any]) -> Optional[str]:
     """
     from features import campaigns_page as C
     E = _engine()
-    tpl = E.template(step["template"], day=step.get("day"),
-                     token_data=type("T", (), {"tenant_id": shop.tid})())
+    server = type("T", (), {"tenant_id": shop.tid})()
+    tpl = E.template_body(step["template"], step.get("day"), None, None, server, scope=shop.scope)
     body = C.Compose(title=tpl["title"], message=tpl["message"],
                      segment=tpl.get("segment") or "all",
                      customer_ids=(tpl.get("audience") or {}).get("ids") or None,
                      draft=True, push=True, wallet=True)
     if body.customer_ids is not None and not body.customer_ids:
         return None
-    res = C.compose(body, token_data=type("T", (), {"tenant_id": shop.tid})())
+    # sent as that establishment: its own clients (store_scope.sending_scope)
+    store = None if shop.scope is None or shop.scope.is_all else shop.scope.key
+    res = C.compose(body, request=S.Pinned(store), token_data=server)
     _db.campaigns.update_one({"id": res["id"]}, {"$set": {"copilot_step": step["id"],
                                                           "template": step["template"],
                                                           # the journal of ideas: what the Autopilot sent
@@ -1033,11 +1075,12 @@ def _prepare_step(shop, step: Dict[str, Any]) -> Optional[str]:
     return res["id"]
 
 
-def autopilot_prepare(tid: str, at: Optional[datetime] = None, force: bool = False) -> int:
+def autopilot_prepare(tid: str, at: Optional[datetime] = None, force: bool = False, scope=None) -> int:
     """Prepare every campaign step of the plan that has no draft yet — when
-    the owner asks (`force`), or for a plan still flagged by the old switch."""
+    the owner asks (`force`), or for a plan still flagged by the old switch.
+    `scope`: the establishment whose plan it is (None: the whole shop)."""
     E = _engine()
-    shop = E.Shop(tid, at or _now())
+    shop = E.Shop(tid, at or _now(), scope)
     doc = _plan(shop, recommendations(shop))
     if not force and not doc.get("autopilot"):
         return 0
@@ -1050,16 +1093,16 @@ def autopilot_prepare(tid: str, at: Optional[datetime] = None, force: bool = Fal
                 step["campaign_id"] = cid
                 made += 1
     if made:
-        _db.copilot_plans.update_one({"tenant_id": tid}, {"$set": {"steps": doc["steps"]}})
+        _save_steps(doc, doc["steps"])
     return made
 
 
 def run_autopilot(now: Optional[datetime] = None) -> Dict[str, int]:
     """Daily: prepare the week for every shop that switched Autopilot on."""
     out = {"tenants": 0, "prepared": 0}
-    for doc in _db.copilot_plans.find({"autopilot": True}, {"_id": 0, "tenant_id": 1}):
+    for doc in _db.copilot_plans.find({"autopilot": True}, {"_id": 0, "tenant_id": 1, "store": 1}):
         try:
-            out["prepared"] += autopilot_prepare(doc["tenant_id"], now)
+            out["prepared"] += autopilot_prepare(doc["tenant_id"], now, scope=_scope_of(doc["tenant_id"], doc.get("store")))
             out["tenants"] += 1
         except Exception as exc:
             print(f"copilot: autopilot failed for {doc['tenant_id']}: {exc}")
@@ -1068,9 +1111,17 @@ def run_autopilot(now: Optional[datetime] = None) -> Dict[str, int]:
 
 def pending_alerts(tid: str, now: datetime) -> List[Dict[str, Any]]:
     """What the bell says: prepared steps due today or overdue, waiting for an OK."""
-    doc = _db.copilot_plans.find_one({"tenant_id": tid}, {"_id": 0})
-    if not doc:
-        return []
+    from features import team_access as TA
+    names = {s["id"]: s["name"] for s in TA.stores(tid)}
+    out = []
+    for doc in _db.copilot_plans.find({"tenant_id": tid}, {"_id": 0}):
+        out += _doc_alerts(doc, now, names)
+    return out
+
+
+def _doc_alerts(doc: Dict[str, Any], now: datetime, names: Dict[str, str]) -> List[Dict[str, Any]]:
+    key = doc.get("store")
+    store = names.get(key) if key and key != S.ALL else None
     out = []
     for step in doc.get("steps") or []:
         if not step.get("campaign_id") or _step_date(doc, step) > now.date():
@@ -1079,11 +1130,12 @@ def pending_alerts(tid: str, now: datetime) -> List[Dict[str, Any]]:
                                                                     "targeted_count": 1})
         if camp and camp.get("status") == "draft":
             out.append({"id": f"copilot:{step['id']}", "severity": "warning",
-                        "title": f"FidClic IA : « {SHORT.get(step['key'], step['key'])} » prête",
+                        "title": f"FidClic IA{f' ({store})' if store else ''} : « {SHORT.get(step['key'], step['key'])} » prête",
                         "body": f"Campagne préparée pour {camp.get('targeted_count') or 0} clients. "
                                 "Validez-la pour l'envoyer.",
                         "metric": str(camp.get("targeted_count") or 0),
-                        "action": "/dashboard/ai-assistant#plan"})
+                        # opens that establishment's plan (?store= wins over the menu)
+                        "action": f"/dashboard/ai-assistant?store={key}#plan" if store else "/dashboard/ai-assistant#plan"})
     return out
 
 
@@ -1113,15 +1165,16 @@ def _for(token_data: TokenData, recs: List[Dict[str, Any]]) -> List[Dict[str, An
 
 
 def _plan_view(shop, token_data: TokenData, recs: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """The 7-day plan sends to the whole shop: it is shown on the whole shop,
-    to the owner. Anywhere else the page says where it lives."""
-    if not _is_owner(token_data) or not shop.scope.is_all:
+    """The 7-day plan is the plan of the establishment chosen in the menu
+    (user, 2026-12-09: Royal Trim's 3 stores never saw it — the page asked for
+    « Toutes les branches », an option that no longer exists). The owner's."""
+    if not _is_owner(token_data):
         return {"available": False, "autopilot": False, "steps": [],
-                "note": ("Le plan d'action sur 7 jours concerne tout le commerce : "
-                         "choisissez « Toutes les branches » pour le voir."
-                         if _is_owner(token_data) else
-                         "Le plan d'action sur 7 jours et l'Autopilot sont gérés par le propriétaire "
-                         "pour tout le commerce.")}
+                "note": "Le plan d'action sur 7 jours et l'Autopilot sont gérés par le propriétaire."}
+    if shop.scope is not None and shop.scope.is_all and S.is_multi(shop.tid):
+        return {"available": False, "autopilot": False, "steps": [],
+                "note": "Le plan d'action sur 7 jours est celui d'un établissement : "
+                        "choisissez l'établissement dans le menu pour voir son plan."}
     doc = _plan(shop, recs)
     by_key = {r["key"]: r for r in recs}
     from features import autopilot as AP
@@ -1214,15 +1267,17 @@ def set_autopilot(body: Autopilot, token_data: TokenData = Depends(require_role(
     AP._db.autopilot_config.update_one({"tenant_id": tid}, {"$set": {
         "tenant_id": tid, "daily": {**cur["daily"], "enabled": on}, "weekly": {**cur["weekly"], "enabled": on},
         "updated_at": _now(), "updated_by": token_data.email}}, upsert=True)
-    _db.copilot_plans.update_one({"tenant_id": tid}, {"$set": {"autopilot": False}})
+    _db.copilot_plans.update_many({"tenant_id": tid}, {"$set": {"autopilot": False}})
     made = AP.prepare(tid) if on else []
     return {"autopilot": on, "prepared": sum(1 for m in made if m.get("status") == "pending")}
 
 
 @router.post("/api/owner/copilot/plan/prepare")
-def prepare_plan(token_data: TokenData = Depends(require_role(["business_owner"]))):
-    """« Préparer les étapes » — drafts for the plan's campaign steps, sent by nobody."""
-    return {"prepared": autopilot_prepare(token_data.tenant_id, force=True)}
+def prepare_plan(request: Request = None, token_data: TokenData = Depends(require_role(["business_owner"]))):
+    """« Préparer les étapes » — drafts for the plan's campaign steps, sent by nobody.
+    The plan of the establishment chosen in the menu."""
+    scope = S.sending_scope(token_data, request)
+    return {"prepared": autopilot_prepare(token_data.tenant_id, force=True, scope=scope)}
 
 
 class PlanEdit(BaseModel):
@@ -1230,7 +1285,8 @@ class PlanEdit(BaseModel):
 
 
 @router.put("/api/owner/copilot/plan")
-def edit_plan(body: PlanEdit, token_data: TokenData = Depends(require_role(["business_owner"]))):
+def edit_plan(body: PlanEdit, request: Request = None,
+              token_data: TokenData = Depends(require_role(["business_owner"]))):
     """"Modifier le plan": keep, drop, re-day or add steps from the recommendations.
 
     Only keys the Copilote actually recommends today are accepted, each at most
@@ -1238,7 +1294,8 @@ def edit_plan(body: PlanEdit, token_data: TokenData = Depends(require_role(["bus
     """
     E = _engine()
     tid = token_data.tenant_id
-    shop = E.Shop(tid, _now())
+    scope = S.sending_scope(token_data, request)
+    shop = E.Shop(tid, _now(), scope)
     recs = {r["key"]: r for r in recommendations(shop)}
     doc = _plan(shop, list(recs.values()))
     old = {s["key"]: s for s in doc["steps"]}
@@ -1260,30 +1317,33 @@ def edit_plan(body: PlanEdit, token_data: TokenData = Depends(require_role(["bus
     if not steps:
         raise HTTPException(status_code=400, detail="Le plan doit contenir au moins une étape.")
     steps.sort(key=lambda s: s["offset"])
-    _db.copilot_plans.update_one({"tenant_id": tid}, {"$set": {"steps": steps, "updated_at": _now()}})
+    _save_steps(doc, steps, updated_at=_now())
     if doc.get("autopilot"):
-        autopilot_prepare(tid)
+        autopilot_prepare(tid, scope=scope)
     return {"steps": len(steps)}
 
 
 @router.post("/api/owner/copilot/plan/rebuild")
-def rebuild_plan(token_data: TokenData = Depends(require_role(["business_owner"]))):
+def rebuild_plan(request: Request = None, token_data: TokenData = Depends(require_role(["business_owner"]))):
     E = _engine()
-    shop = E.Shop(token_data.tenant_id, _now())
-    _plan(shop, recommendations(shop), rebuild=True)
-    if (_db.copilot_plans.find_one({"tenant_id": shop.tid}) or {}).get("autopilot"):
-        autopilot_prepare(shop.tid)
+    scope = S.sending_scope(token_data, request)
+    shop = E.Shop(token_data.tenant_id, _now(), scope)
+    doc = _plan(shop, recommendations(shop), rebuild=True)
+    if doc.get("autopilot"):
+        autopilot_prepare(shop.tid, scope=scope)
     return {"ok": True}
 
 
 @router.post("/api/owner/copilot/plan/steps/{step_id}/approve")
-def approve(step_id: str, token_data: TokenData = Depends(require_role(["business_owner"]))):
+def approve(step_id: str, request: Request = None,
+            token_data: TokenData = Depends(require_role(["business_owner"]))):
     """The merchant's OK. Today's step is sent now; a later one is scheduled for
     its day, just before the daily run that will send it."""
     from features import campaigns_page as C
     E = _engine()
     tid = token_data.tenant_id
-    shop = E.Shop(tid, _now())
+    # only a step of the chosen establishment's own plan (another store's → 404)
+    shop = E.Shop(tid, _now(), S.sending_scope(token_data, request))
     doc = _plan(shop, recommendations(shop))
     step = next((s for s in doc["steps"] if s["id"] == step_id), None)
     if not step or step["kind"] != "campaign":
@@ -1292,7 +1352,7 @@ def approve(step_id: str, token_data: TokenData = Depends(require_role(["busines
         step["campaign_id"] = _prepare_step(shop, step)
         if not step["campaign_id"]:
             raise HTTPException(status_code=409, detail="Aucun client ne correspond à cette étape aujourd'hui.")
-        _db.copilot_plans.update_one({"tenant_id": tid}, {"$set": {"steps": doc["steps"]}})
+        _save_steps(doc, doc["steps"])
     camp = _db.campaigns.find_one({"id": step["campaign_id"], "tenant_id": tid}, {"_id": 0})
     if not camp or camp.get("status") != "draft":
         raise HTTPException(status_code=409, detail="Cette étape a déjà été validée.")
