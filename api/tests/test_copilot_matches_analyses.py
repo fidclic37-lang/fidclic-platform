@@ -178,7 +178,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
           (wk["periode_precedente"]["du"], wk["periode_precedente"]["au"]) == ("2026-11-30", "2026-12-02")
           and wk.get("comparaison_a_la_meme_heure"), wk)
     old = ask({"du": "2023-01-01", "au": "2023-01-05"})
-    check("older than two years: still answers (0), never an error", old["visites"] == 0, old)
+    check("older than the shop: since the day it came, never an error", old["arrivee_fidclic"] and old["du"] == "2026-10-02", old)
 
     print("\nLes autres établissements, les autres mois")
     p_ = ask({"periode": "ce mois"}, store="pal")

@@ -156,7 +156,8 @@ def main():
     r = run("chiffres", {"du": "pas une date"})
     check("bad dates → an error the model reads, no crash", not r["ok"] and r.get("erreur"), r)
     r = run("chiffres", {"du": "2020-01-01", "au": "2026-10-30"})
-    check("a span over 400 days is refused", not r["ok"], r)
+    check("years before the shop came: since the day it did, said (2026-12-09)", r["ok"] and r["data"].get("arrivee_fidclic")
+          and r["data"]["du"] == "2025-09-25", r)
 
     r = run("clients_chercher", {"nom": "karim"})
     txt = json.dumps(r, ensure_ascii=False)
