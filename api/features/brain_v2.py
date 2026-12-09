@@ -72,6 +72,14 @@ def init(db):
         db.brain_models.create_index("model", unique=True)
     except Exception:
         pass
+    # Load lab 2026-12-08: a day run's rows (cleared, re-read, a dead slice
+    # dropped) were found by `run` with no index — the whole collection read
+    # each time, so the nightly tick grew with shops².
+    try:
+        db.brain_predictions.create_index([("run", 1), ("chunk", 1)])
+        db.brain_v2_stage.create_index([("run", 1), ("kind", 1)])
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------

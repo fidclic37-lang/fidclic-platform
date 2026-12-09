@@ -78,6 +78,13 @@ def init(db) -> None:
         db.campaigns.create_index([("tenant_id", 1), ("recipient_ids", 1), ("sent_at", -1)])
     except Exception:
         pass
+    # Load lab 2026-12-08: a card found by its number ALONE (card page, iPhone
+    # card download, Google sync) read every card of every shop — 16 000 full
+    # reads per run. Not unique: one old duplicate would stop it being built.
+    try:
+        db.customers.create_index([("barcode_id", 1)])
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
