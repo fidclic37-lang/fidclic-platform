@@ -146,8 +146,12 @@ def _pl(n: int, one: str, many: str) -> str:
 # « les 7 derniers jours ? » were both answered « Sur 30 jours »).
 # ---------------------------------------------------------------------------
 PARIS = ZoneInfo("Europe/Paris")
+MAX_WORDS_DAYS = 365 * 2        # the longest period read from words
+
 _UNITS = {"jour": 1, "jours": 1, "j": 1, "semaine": 7, "semaines": 7, "mois": 30, "an": 365, "ans": 365,
-          "annee": 365, "annees": 365}
+          "annee": 365, "annees": 365,
+          # the same in English: the app is read in English too (user, 2026-12-09)
+          "day": 1, "days": 1, "week": 7, "weeks": 7, "month": 30, "months": 30, "year": 365, "years": 365}
 
 
 def period_of(message: str, at: datetime) -> Dict[str, Any]:
@@ -166,41 +170,50 @@ def period_of(message: str, at: datetime) -> Dict[str, Any]:
     if re.search(r"aujourd|\bce jour\b|\btoday\b|\bce matin\b|\bce soir\b", m):
         # today so far, against yesterday at the same hour
         return out("aujourd'hui", midnight, local, midnight - timedelta(days=1), local - timedelta(days=1))
-    if re.search(r"avant[- ]hier", m):
+    if re.search(r"avant[- ]hier|day before yesterday", m):
         d = midnight - timedelta(days=2)
         return out("avant-hier", d, d + timedelta(days=1))
-    if re.search(r"\bhier\b", m):
+    if re.search(r"\bhier\b|\byesterday\b", m):
         return out("hier", midnight - timedelta(days=1), midnight)
-    hit = re.search(r"(\d{1,3})\s*(?:(?:derniers?|dernieres?|passes?|precedents?)\s+)?(jours?|j|semaines?|mois|ans?|annees?)\b", m)
+    hit = re.search(r"(\d{1,3})\s*(?:(?:derniers?|dernieres?|passes?|precedents?)\s+)?(jours?|j|semaines?|mois|ans?|annees?|days?|weeks?|months?|years?)\b", m)
     if hit:
         n = max(1, int(hit.group(1)))
-        days = min(365 * 2, n * _UNITS[hit.group(2)])
-        unit = {"j": "jour", "jours": "jour", "semaines": "semaine", "ans": "an", "annees": "an", "annee": "an"}.get(hit.group(2), hit.group(2))
+        asked = n * _UNITS[hit.group(2)]
+        days = min(MAX_WORDS_DAYS, asked)
+        if asked > MAX_WORDS_DAYS:
+            # Read 2 years and say so: « les 999 derniers ans » over 2 years of
+            # data told the merchant a figure for a period never read (2026-12-09).
+            return out("les 2 dernières années (2 ans au plus)", local - timedelta(days=days), local)
+        unit = {"j": "jour", "jours": "jour", "semaines": "semaine", "ans": "an", "annees": "an", "annee": "an",
+                "day": "jour", "days": "jour", "week": "semaine", "weeks": "semaine", "month": "mois",
+                "months": "mois", "year": "an", "years": "an"}.get(hit.group(2), hit.group(2))
         word = {"jour": ("jour", "jours"), "semaine": ("semaine", "semaines"), "mois": ("mois", "mois"),
                 "an": ("an", "ans")}[unit]
         label = f"les {n} derniers {word[1]}" if n > 1 else f"le dernier {word[0]}"
         if unit == "semaine":
             label = f"les {n} dernières semaines" if n > 1 else "la dernière semaine"
+        if unit == "an":
+            label = f"les {n} dernières années" if n > 1 else "la dernière année"
         return out(label, local - timedelta(days=days), local)
-    if re.search(r"semaine (derniere|passee|precedente)", m):
+    if re.search(r"semaine (derniere|passee|precedente)|\b(last|previous|past) week\b", m):
         mon = midnight - timedelta(days=local.weekday())
         return out("la semaine dernière", mon - timedelta(days=7), mon)
-    if re.search(r"cette semaine|la semaine en cours", m):
+    if re.search(r"cette semaine|la semaine en cours|\bthis week\b", m):
         mon = midnight - timedelta(days=local.weekday())
         return out("cette semaine", mon, local, mon - timedelta(days=7), local - timedelta(days=7))
-    if re.search(r"mois (dernier|passe|precedent)", m):
+    if re.search(r"mois (dernier|passe|precedent)|\b(last|previous|past) month\b", m):
         first = midnight.replace(day=1)
         prev_first = (first - timedelta(days=1)).replace(day=1)
         before = (prev_first - timedelta(days=1)).replace(day=1)
         return out("le mois dernier", prev_first, first, before, prev_first)
-    if re.search(r"ce mois|mois en cours", m):
+    if re.search(r"ce mois|mois en cours|\bthis month\b", m):
         # this month so far, against the same days of last month
         first = midnight.replace(day=1)
         prev_first = (first - timedelta(days=1)).replace(day=1)
         return out("ce mois-ci", first, local, prev_first, min(prev_first + (local - first), first))
-    if re.search(r"\bsemaine\b", m):
+    if re.search(r"\bsemaine\b|\bweek\b", m):
         return out("les 7 derniers jours", local - timedelta(days=7), local)
-    if re.search(r"\bannee\b|\b12 mois\b", m):
+    if re.search(r"\bannee\b|\b12 mois\b|\byear\b", m):
         return out("les 12 derniers mois", local - timedelta(days=365), local)
     return out("les 30 derniers jours", local - timedelta(days=30), local, explicit=False)
 
@@ -1409,7 +1422,10 @@ _SYSTEM = (
     "Tu disposes aussi de la conversation récente, d'un résumé des échanges plus anciens et de « Ce que "
     "FidClic IA retient » (ce que le commerçant t'a dit de lui) : sers-t'en pour comprendre une question "
     "de suite (« et la semaine dernière ? ») et respecte ce qu'il t'a dit ; les chiffres viennent "
-    "toujours des données JSON."
+    "toujours des données JSON. "
+    "Reprends les mots du commerçant tels quels : un nom de statistique, de client ou de produit "
+    "(« impact fidclic », « fidclic impact », « CA FidClic ») désigne ce qu'il désigne, même écrit dans "
+    "le désordre ou en anglais ; ne le remplace pas par une autre question."
 )
 
 

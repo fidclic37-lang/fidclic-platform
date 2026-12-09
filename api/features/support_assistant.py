@@ -107,6 +107,24 @@ KB: List[Dict[str, Any]] = [
         "link": {"label": "Créer une campagne", "to": "/dashboard/campaigns"},
     },
     {
+        "id": "impact-fidclic",
+        "section": "Statistiques",
+        "title": "Qu'est-ce que l'Impact FidClic (CA FidClic) ?",
+        "keywords": ["impact", "fidclic", "ca fidclic", "impact fidclic", "rapporté", "rapporte", "gagné",
+                     "calculé", "calcul", "attendus", "revenu", "chiffre fidclic"],
+        "body": (
+            "L'**Impact FidClic** (la carte « CA FidClic » d'**Analyses** et du Tableau de bord) est l'argent "
+            "que FidClic vous a ramené, et seulement celui-là. Une visite compte quand le client est venu dans "
+            "la fenêtre d'un message reçu avant (campagne, géolocalisation, offre, automatisation — les dates "
+            "du message, sinon 21 jours), et toutes les visites d'un filleul comptent (Parrainage). Un simple "
+            "scan ne compte jamais, ni les messages envoyés à cause d'une visite (récompense débloquée, "
+            "bienvenue, avis Google). Les « attendus de toute façon » — des clients qui seraient venus à cette "
+            "date selon leur rythme — sont montrés à part. Le détail par source s'ouvre en cliquant sur la carte. "
+            "C'est un minimum : FidClic ramène sûrement plus qu'il ne peut prouver."
+        ),
+        "link": {"label": "Voir l'Impact FidClic", "to": "/dashboard/analytics"},
+    },
+    {
         "id": "consulter-stats",
         "section": "Analyses",
         "title": "Comment consulter les statistiques ?",
