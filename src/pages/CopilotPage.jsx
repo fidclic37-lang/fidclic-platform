@@ -11,6 +11,7 @@ import {
 import { ownerAPI } from '../lib/api';
 import ChatVote from '../components/ChatVote';
 import { useAuth } from '../contexts/AuthContext';
+import { useBranch } from '../contexts/BranchContext';
 import RecoLastResult, { RecoWhy } from '../components/RecoLastResult';
 import AiMemoryList from '../components/AiMemoryList';
 
@@ -199,6 +200,22 @@ export default function CopilotPage() {
     const first = String(raw).trim().split(/[\s._-]+/)[0] || '';
     return first ? first.charAt(0).toUpperCase() + first.slice(1) : '';
   }, [user]);
+
+  // The bell's « FidClic IA (Palissy) : … prête » opens ?store=pal#plan: that
+  // establishment's plan (one 7-day plan per store, 2026-12-09). The menu
+  // switches to it once, then the link leaves the URL so a later menu choice wins.
+  const { branchId, setBranchId, branches } = useBranch();
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const want = q.get('store');
+    if (!want) return;
+    if (want !== branchId && branches.some((b) => b.id === want)) { setBranchId(want); return; }
+    if (want === branchId || branches.length) {
+      q.delete('store');
+      const rest = q.toString();
+      navigate(`${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`, { replace: true });
+    }
+  }, [branchId, branches, setBranchId, navigate]);
 
   const load = useCallback(() => {
     ownerAPI.copilotPage({ horizon, days })

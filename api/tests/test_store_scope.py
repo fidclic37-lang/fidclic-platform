@@ -386,9 +386,11 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check("the owner's is the whole shop's", {c["key"]: c["value"] for c in owner_co["activity"]["cards"]}["visits"]
           == db.visits.count_documents({"tenant_id": "t1", "visit_time": {"$gte": now - dt.timedelta(days=30)}}))
     check("the 7-day plan is not offered to a manager", co["plan"]["available"] is False and co["plan"]["steps"] == [])
-    check("the owner has it on the whole shop", owner_co["plan"]["available"] is True)
-    check("… and not on a single establishment",
-          CO.page(request=Req("tours"), token_data=OWNER)["plan"]["available"] is False)
+    # the plan is the chosen establishment's (user, 2026-12-09; tests/test_copilot_plan_stores.py)
+    check("the owner has it on a single establishment",
+          CO.page(request=Req("tours"), token_data=OWNER)["plan"]["available"] is True)
+    check("… and on « all » of a multi-store shop is asked to choose one",
+          owner_co["plan"]["available"] is False and "établissement" in owner_co["plan"]["note"])
     check("ideas that change the shop's settings are the owner's",
           all(r["kind"] != "setup" for r in co["recommendations"]["all"]))
     check("the page says which establishments it reads", co["scope"]["label"] == "Blois")
