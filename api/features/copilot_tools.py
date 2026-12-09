@@ -655,6 +655,18 @@ def t_aide(c: Ctx, args: Dict[str, Any]):
     return {"question": q, "page": page, "articles": arts}, {"label": "Aide FidClic", "to": (p or {}).get("to") or "/dashboard"}
 
 
+def t_calcul(c: Ctx, args: Dict[str, Any]):
+    q = args.get("statistique") or args.get("question") or ""
+    if not isinstance(q, str) or len(q.strip()) < 2:
+        raise ToolError("Donnez le nom du chiffre (« panier moyen ») ou le chiffre lui-même (« 28 visites »).")
+    from features import calculs as CX
+    cx = CX.Ctx(c.token, c.request, c.scope, c.now, _period(args, c.now) if _has_period(args) else None)
+    rows = CX.explain(q[:300], cx)
+    if not rows:
+        raise ToolError("Aucun chiffre de ce nom. Chiffres connus : " + ", ".join(e["t"] for e in CX.load().values()))
+    return {"calculs": rows}, {"label": "Comment c'est calculé", "to": f"{CX.TO}?c={rows[0]['cle']}"}
+
+
 @dataclass
 class Tool:
     fn: Callable[[Ctx, Dict[str, Any]], Tuple[Dict[str, Any], Dict[str, str]]]
@@ -709,6 +721,10 @@ TOOLS: Dict[str, Tool] = {
                            f"à utiliser dès qu'on parle de cette statistique ; {_P}"),
     "recompenses": Tool(t_recompenses, ("analytics",), "Analyses",
                         f"récompenses utilisées, par récompense ; {_P}"),
+    "calcul": Tool(t_calcul, ("ai",), "FidClic IA",
+                   "COMMENT UN CHIFFRE EST CALCULÉ : la règle exacte et l'opération avec les chiffres du commerce ; pour "
+                   "« comment c'est calculé », « d'où vient ce chiffre », « comment tu as compté », « c'est quoi le… » ; "
+                   "args : « statistique » (son nom, « panier moyen », ou le chiffre donné, « 28 visites ») ; « periode » si besoin"),
     "aide": Tool(t_aide, ("ai",), "FidClic IA",
                  "comment faire quelque chose dans FidClic, où se trouve une page (args : « question ») : la page du menu et l'article d'aide"),
     "conversation": Tool(t_conversation, ("ai",), "FidClic IA",
@@ -800,28 +816,63 @@ FINAL = (" Réponds maintenant, sans demander d'autre outil, au format {\"repons
          "avec ce que tu as déjà lu.")
 
 
+_ANSWER_KEYS = ("reponse", "réponse", "answer")
+# the start of the model's JSON, wherever it begins in what it wrote
+_JSON_AT = re.compile(r'\{\s*"(?:r[eé]ponse|answer|outils|tools)"\s*:', re.IGNORECASE)
+_ANSWER_AT = re.compile(r'\{\s*"(?:r[eé]ponse|answer)"\s*:\s*"', re.IGNORECASE)
+
+
+def _object(body: str) -> Optional[Dict[str, Any]]:
+    """The model's JSON, read leniently: line breaks inside a text, words
+    before or after it."""
+    m = _JSON_AT.search(body)
+    for start in ([0] if body.startswith("{") else []) + ([m.start()] if m else []):
+        try:
+            data, _ = json.JSONDecoder(strict=False).raw_decode(body[start:])
+        except ValueError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def _salvaged(body: str) -> str:
+    """The text of an answer whose JSON is broken: cut before its end, or with
+    quotes left unescaped. Cut: up to its last full sentence."""
+    m = _ANSWER_AT.search(body)
+    if not m:
+        return ""
+    rest = body[m.end():].rstrip()
+    whole = re.search(r'"\s*\}\s*(?:```)?$', rest)
+    rest = rest[:whole.start()] if whole else rest
+    rest = re.sub(r"\\u([0-9a-fA-F]{4})", lambda x: chr(int(x.group(1), 16)), rest)
+    rest = re.sub(r"\\(.)", lambda x: {"n": "\n", "t": "\t", "r": ""}.get(x.group(1), x.group(1)), rest).rstrip("\\").strip()
+    if whole or not rest or re.search(r"[.!?…»)]$", rest):
+        return rest
+    ends = list(re.finditer(r"[.!?…](?=\s)", rest))
+    return rest[:ends[-1].end()].strip() if ends else rest + "…"
+
+
 def parse(raw: Optional[str]) -> Dict[str, Any]:
-    """{"kind": "tools", "calls": [...]} or {"kind": "answer", "text": ...}."""
+    """{"kind": "tools", "calls": [...]} or {"kind": "answer", "text": ...}.
+    The merchant never reads the JSON itself (user, 2026-12-09: an answer
+    began with {"reponse":"…): one that cannot be read gives "", and the
+    shop's own figures answer (copilot._fallback)."""
     text = (raw or "").strip()
     body = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
-    data = None
-    if body.startswith("{"):
-        try:
-            data = json.loads(body)
-        except Exception:
-            m = re.search(r"\{.*\}", body, re.DOTALL)
-            try:
-                data = json.loads(m.group(0)) if m else None
-            except Exception:
-                data = None
-    if isinstance(data, dict):
-        calls = data.get("outils") or data.get("tools")
+    data = _object(body)
+    if data is not None:
+        low = {str(k).lower(): v for k, v in data.items()}
+        calls = low.get("outils") or low.get("tools")
         if isinstance(calls, list) and calls:
             ok = [{"nom": str(x.get("nom") or x.get("name") or ""), "args": x.get("args") if isinstance(x.get("args"), dict) else {}}
                   for x in calls if isinstance(x, dict)][:MAX_CALLS]
             if ok:
                 return {"kind": "tools", "calls": ok}
-        ans = data.get("reponse") or data.get("réponse") or data.get("answer")
-        if isinstance(ans, str):
-            return {"kind": "answer", "text": ans.strip()}
+        ans = next((low[k] for k in _ANSWER_KEYS if low.get(k)), None)
+        if isinstance(ans, list):
+            ans = "\n".join(str(x) for x in ans)
+        return {"kind": "answer", "text": ans.strip() if isinstance(ans, str) else ""}
+    if body.startswith("{") or _JSON_AT.search(body):
+        return {"kind": "answer", "text": _salvaged(body)}
     return {"kind": "answer", "text": text}

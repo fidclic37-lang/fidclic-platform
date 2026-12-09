@@ -102,13 +102,15 @@ def main():
     check("zéro n'est jamais annoncé", A.Reader is not None and strip()["ltv_total"]["hint"])
 
     print("\n5. L'aide (le « ? ») dit la même chose")
-    help_js = io.open(os.path.join(os.path.dirname(__file__), "..", "..", "src", "lib", "metricHelp.js"),
-                      encoding="utf-8").read()
-    ltv_help = help_js.split("ltv_total: {", 1)[1].split("},", 1)[0]
+    # the « ? » texts: api/features/calculs.json since 2026-12-09
+    import json
+    with io.open(os.path.join(os.path.dirname(__file__), "..", "features", "calculs.json"), encoding="utf-8") as fh:
+        texts = {k: " ".join(str(v) for v in e.values()) for k, e in json.load(fh).items()}
+    ltv_help = texts["ltv_total"]
     check("« LTV totale » explique que les supprimés n'y sont plus",
           "supprimés" in ltv_help and "chiffre d'affaires" in ltv_help)
     check("…et que le CA d'une période peut donc la dépasser", "dépasser la LTV" in ltv_help)
-    rev_help = help_js.split("revenue: {", 1)[1].split("},", 1)[0]
+    rev_help = texts["revenue"]
     check("« Chiffre d'affaires » le dit de son côté aussi", "supprimés" in rev_help)
 
     print(f"\n{passed} passed, {failed} failed")
