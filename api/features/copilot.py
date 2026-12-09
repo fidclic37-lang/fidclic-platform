@@ -1438,15 +1438,68 @@ def approve(step_id: str, request: Request = None,
 # The chat
 # ---------------------------------------------------------------------------
 INTENTS: List[Tuple[str, Tuple[str, ...]]] = [
-    ("relance_inactifs", ("inactif", "relanc", "revenir", "reviennent")),
-    ("offre_jour", ("week-end", "weekend", "vendredi", "samedi", "dimanche", "ventes")),
-    ("anniversaires", ("anniversaire",)),
-    ("a_risque", ("risque", "partir", "perdre", "habitue")),
-    ("proximite", ("local", "proximite", "quartier", "a cote")),
-    ("seconde_visite", ("nouveau", "deuxieme", "seconde", "2e visite")),
-    ("avis_google", ("avis", "google")),
+    ("relance_inactifs", ("inactif", "inactive", "relanc", "re-engage", "reengage", "revenir", "reviennent", "bring back")),
+    ("offre_jour", ("week-end", "weekend", "vendredi", "samedi", "dimanche", "friday", "saturday", "sunday", "ventes", "sales")),
+    ("anniversaires", ("anniversaire", "birthday")),
+    ("a_risque", ("risque", "partir", "perdre", "habitue", "at risk")),
+    ("proximite", ("local", "proximite", "quartier", "a cote", "nearby")),
+    ("seconde_visite", ("nouveau", "deuxieme", "seconde", "2e visite", "new customer", "new client", "second visit")),
+    ("avis_google", ("avis", "google", "review")),
     ("resultats", ("resultat", "analyse", "performance", "statistique", "chiffre")),
 ]
+
+# A request for an idea — not a question about figures. Only then are the
+# campaign ideas given to the model and their buttons shown (user, 2026-12-09:
+# « les 7 derniers jours » was answered with « relancez vos 284 inactifs »).
+_IDEA = re.compile("|".join((
+    r"\bconseil", r"\bidees?\b", r"\bpropose[rz]?\b", r"\bsugg[eè]", r"\brecommand", r"\bstrateg", r"\bastuces?\b",
+    r"\b(que|quoi|qu est ce que)\b.{0,25}\b(faire|proposer|lancer|offrir|preparer|envoyer)\b",
+    r"\bcomment (puis je |je peux |peut on |on peut |bien |mieux |faire|pourrais je )?"
+    r"(augment|attir|fideli|boost|amelior|rempl|garder|remerci|develop|gagner|ramen|recuper|relanc|reactiv|vendre|reconquer|revenir)",
+    r"\baugmente[rz]?\b", r"\bbooste[rz]?\b", r"\brelance[rz]?\b", r"\breactive[rz]?\b", r"\bramene[rz]?\b", r"\bfideliser\b",
+    r"\bfai(re|s|tes)\b.{0,12}\brevenir\b", r"\bprepare[rz]?\b", r"\bcree[rz]?\b", r"\blance[rz]?\b", r"\boffrir\b",
+    r"\b(gagner|vendre) (plus|davantage)\b", r"\bameliore[rz]?\b",
+    r"\badvice\b", r"\badvise\b", r"\bideas?\b", r"\brecommend", r"\bshould (i|we)\b", r"\bhow (can|could|to) (i|we)?",
+    r"\bhow do (i|we) (?!calculat|count)", r"\bimprove\b", r"\bincrease\b", r"\bboost\b", r"\bbring(ing)?\b.{0,20}\bback\b",
+    r"\bre ?engage\b", r"\bwin back\b", r"\boffer a\b", r"\bretain\b", r"\bcreate\b", r"\blaunch\b", r"\bprepare\b")))
+_WEEKDAYS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
+
+
+def _plain(message: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", _fold(message)).strip()
+
+
+def wants_idea(message: str) -> bool:
+    """Does the merchant ask what to do, rather than what happened?"""
+    return bool(_IDEA.search(_plain(message)))
+
+
+def _ideas_for(message: str, by_key: Dict[str, Any]) -> List[str]:
+    """The ideas of the page this request names (« relancer mes inactifs »):
+    they are its answer. [] for a question, or another subject."""
+    if not wants_idea(message):
+        return []
+    m, named = _plain(message), [k for k in _intents(message) if k in by_key]
+    if "seconde_visite" in named and not re.search(r"inacti|relanc", m):
+        named = [k for k in named if k != "relance_inactifs"]        # « faire revenir mes nouveaux clients »
+    if "offre_jour" in named:
+        days = [i for i, w in enumerate(_WEEKDAYS) if w in m]        # « remplir mes mardis » is not the Saturday offer
+        if days and (by_key["offre_jour"].get("cta") or {}).get("day") not in days:
+            named.remove("offre_jour")
+    return named
+
+
+_GAIN = re.compile(r"\b(gain|impact)s?\s+(potentiel|estim[eé])|\bestimated (gain|impact)\b", re.I)
+
+
+def _only_the_question(message: str, reply: Optional[str]) -> Optional[str]:
+    """Takes off « Gain estimé : +47 visites », copied from an earlier answer,
+    when nobody asked what an idea would bring. Never down to nothing."""
+    if not reply or wants_idea(message) or re.search(r"gain|impact|estim|potentiel|rapporte|rapporter|worth", _plain(message)):
+        return reply
+    kept = [x for x in re.split(r"(?<=[.!?])(?=\s)|(?=\n)", reply) if not _GAIN.search(x)]
+    out = "".join(kept).strip()
+    return out or reply
 
 
 def _intents(message: str) -> List[str]:
@@ -1463,7 +1516,7 @@ FACT_PAGES = (
     (("catalogue", "analytics"), "Catalogue produits", ("produit_star",)),
     (("customers", "segmentation"), "Clients", ("clients_total", "clients_inactifs_30j", "clients_a_risque",
                                                 "anniversaires_7j", "nouveaux_une_visite")),
-    (("insights",), "Insights", ("recommandations",)),
+    (("insights",), "Insights", ("recommandations", "idees_deja_affichees")),
     (("campaigns",), "Campagnes", ("campagnes_recentes",)),
 )
 
@@ -1510,10 +1563,14 @@ def _facts(shop, recs: List[Dict[str, Any]], fc: Dict[str, Any],
                                  "moyenne": fc["mean"]}
                                 if (p := max(fc["days"], key=lambda d: d["predicted"], default=None))
                                 else None),
-        "recommandations": [{"cle": r["key"], "titre": r["title"], "clients": r.get("audience"),
-                             "impact": [m["label"] for m in r["metrics"]]} for r in recs[:6]],
+        "recommandations": _ideas_facts(recs[:6]),
         **({"periode_demandee": _period_facts(shop, per)} if per else {}),
     }
+
+
+def _ideas_facts(recs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [{"cle": r["key"], "titre": r["title"], "clients": r.get("audience"),
+             "impact": [m["label"] for m in r["metrics"]]} for r in recs]
 
 
 def _period_facts(shop, per: Dict[str, Any]) -> Dict[str, Any]:
@@ -1546,13 +1603,20 @@ _SYSTEM = (
     "FidClic IA retient » (ce que le commerçant t'a dit de lui) : sers-t'en pour comprendre une question "
     "de suite (« et la semaine dernière ? ») et respecte ce qu'il t'a dit ; les chiffres viennent "
     "toujours des données JSON. "
+    "Réponds à la question posée et à elle seule. À une question de chiffres, donne les chiffres et ce qu'ils "
+    "disent, puis arrête-toi : pas d'offre, de campagne, de relance, de prévision ni de gain estimé que le "
+    "commerçant n'a pas demandés, et ne reprends pas ceux des messages précédents. Quand il demande un conseil "
+    "ou une idée, construis-la pour SA question (ce jour-là, ce produit, ces clients), à partir des chiffres que "
+    "tu lis : quoi proposer, à qui, quand, et le chiffre qui le justifie ; n'annonce pas de gain chiffré qui "
+    "n'est pas dans les données. « recommandations » sont les idées de la page qui répondent à sa demande ; "
+    "« idees_deja_affichees » sont déjà sous ses yeux : ne les répète pas, sauf s'il en parle. "
     "Reprends les mots du commerçant tels quels : un nom de statistique, de client ou de produit "
     "(« impact fidclic », « fidclic impact », « CA FidClic ») désigne ce qu'il désigne, même écrit dans "
     "le désordre ou en anglais ; ne le remplace pas par une autre question."
 )
 
 
-def _fallback(intents: List[str], facts: Dict[str, Any], recs_by_key: Dict[str, Any]) -> str:
+def _fallback(intents: List[str], facts: Dict[str, Any], recs_by_key: Dict[str, Any], idea: bool = True) -> str:
     """An answer from the facts alone, when the model cannot be reached."""
     parts = []
     locked = facts.get("acces_limite") or []
@@ -1579,6 +1643,8 @@ def _fallback(intents: List[str], facts: Dict[str, Any], recs_by_key: Dict[str, 
             parts.append(line + (f" ({'+' if ev >= 0 else ''}{ev} % vs {versus})." if ev is not None else "."))
         elif r:
             parts.append(f"{r['title']} : impact estimé {', '.join(m['label'] for m in r['metrics'])}.")
+    if not parts and not idea:            # a question: no unrelated idea in place of its answer
+        return "Je n'arrive pas à répondre à cette question pour le moment. Reposez-la dans un instant."
     if not parts:
         top = list(recs_by_key.values())[:2]
         parts = ([f"Ma priorité pour vous : {top[0]['title'].lower()}."] if top else
@@ -1701,13 +1767,22 @@ def answer(token_data: TokenData, request, message: str, record: bool = True) ->
     fc = forecast_week(shop)
     per = period_of(message, shop.at)
     facts = _facts(shop, recs, fc, per)
+    # The page's ideas are given only to a request that names them; any other
+    # request for an idea knows which ones it must not repeat.
+    named, idea = _ideas_for(message, by_key), wants_idea(message)
+    facts.pop("recommandations", None)
+    if named:
+        facts["recommandations"] = _ideas_facts([by_key[k] for k in named])
+    if idea:
+        facts["idees_deja_affichees"] = [r["title"] for r in recs if r["key"] not in named][:9]
     used = shop.used
     if scope.ids is not None:
         facts["etablissements"] = scope.describe()["label"]
     facts["campagnes_recentes"] = [{"modele": k, "le": v["at"].date().isoformat(), "statut": v["status"]}
                                    for k, v in used.items()]
     facts = _limit_facts(facts, pages)
-    intents = _intents(message)
+    # an idea's button, and its line without the model, only when it is asked for
+    intents = named + (["resultats"] if "resultats" in _intents(message) else [])
     # « et aujourd'hui ? » asks for the figures even without « chiffres »
     if per["explicit"] and "resultats" not in intents:
         intents.insert(0, "resultats")
@@ -1730,7 +1805,7 @@ def answer(token_data: TokenData, request, message: str, record: bool = True) ->
                     + (" Pour ce qui est dans « acces_limite », dis que ce compte n'y a pas accès."
                        if facts.get("acces_limite") else "")
                     + f"\n\nQuestion du commerçant : {CM.scrub(message)}")
-            reply = _with_tools(token_data, request, scope, base, sources)
+            reply = _only_the_question(message, _with_tools(token_data, request, scope, base, sources))
         except Exception as exc:
             print(f"copilot: chat model failed ({exc})")
             reply = None
@@ -1742,7 +1817,7 @@ def answer(token_data: TokenData, request, message: str, record: bool = True) ->
     if how:                                      # « comment… ? / où… ? »: the page, not the figures
         reply, source = how["reply"], "facts"
     elif not (reply or "").strip():
-        reply, source = _fallback(intents, facts, by_key), "facts"
+        reply, source = _fallback(intents, facts, by_key, idea), "facts"
         if remembered and not view_by:
             reply = f"C'est noté : « {CM.scrub(remembered)} ». Vous le retrouvez dans « Ce que FidClic IA retient ». {reply}"
     if remembered and view_by:
