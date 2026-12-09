@@ -23,6 +23,8 @@ os.environ["DISABLE_SEED"] = "1"
 
 with mongomock.patch(servers=(("localhost", 27017),)):
     import server
+    from services import measure_window as _MWT  # noqa: E402 — the new rules from the start
+    _MWT._since = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)   # (the old ones: test_rules_since)
     import auth
     import httpx
     from features import campaign_report as CR

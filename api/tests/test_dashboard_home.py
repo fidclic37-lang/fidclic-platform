@@ -37,6 +37,8 @@ os.environ["DISABLE_SEED"] = "1"
 
 with mongomock.patch(servers=(("localhost", 27017),)):
     import server                      # noqa: F401 — boots the app + db
+    from services import measure_window as _MWT  # noqa: E402 — the new rules from the start
+    _MWT._since = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)   # (the old ones: test_rules_since)
     from features import dashboard_home as DH, clients_page as CP
 
     db = server.db

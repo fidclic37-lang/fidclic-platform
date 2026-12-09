@@ -50,6 +50,8 @@ def check(label, cond, show=None):
 def main():
     with contextlib.redirect_stdout(io.StringIO()):
         import server
+        from services import measure_window as _MWT  # noqa: E402 — the new rules from the start
+        _MWT._since = dt.datetime(2000, 1, 1, tzinfo=dt.timezone.utc)   # (the old ones: test_rules_since)
     import auth
     import httpx
     import features.wallet_passes as WP
@@ -131,6 +133,15 @@ def main():
                                                  schedule_at=later.isoformat())["temoin"] == 0)
     check("the small shop: 0", pv(H2)["temoin"] == 0)
     check("a garbled date is « no date », never a 500", pv(H1, ends_on="31/12")["temoin"] == 39)
+    # the pentest's 500 (2026-12-09): a send « on » the calendar's last day
+    for when in ("9999-12-31T23:59:59", "9999-12-31T23:59:59+00:00", "0001-01-01T00:00:00Z"):
+        try:
+            r = http("POST", "/api/owner/campaigns/audience-preview", headers=H1,
+                     json={"audience": {"mode": "all"}, "schedule_at": when, "ends_on": "9999-12-31"})
+            ok = r.status_code == 200 and isinstance(r.json().get("temoin"), int)
+        except Exception as e:
+            ok = repr(e)[:80]
+        check(f"schedule_at {when}: an answer, never a 500", ok is True, ok)
 
     print("Clients › « Contacter (N) » et anciennes campagnes récurrentes")
     ids250 = [f"c{i:03d}" for i in range(250)]

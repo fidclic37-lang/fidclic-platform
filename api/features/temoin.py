@@ -75,6 +75,7 @@ _db = None
 def init(db):
     global _db
     _db = db
+    W.init(db)
 
 
 def _aware(v: Any) -> Optional[datetime]:

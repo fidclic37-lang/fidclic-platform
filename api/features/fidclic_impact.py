@@ -81,6 +81,7 @@ AUTOMATION_KINDS = AUTOMATIONS | {"automation", "push_wallet"}
 def init(db):
     global _db
     _db = db
+    W.init(db)
 
 
 def source_of(kind: Optional[str]) -> Optional[str]:
@@ -192,7 +193,7 @@ def _messages(tid: str, ids: set, since: datetime, until: datetime) -> Dict[str,
             # never more than MAX_DAYS after this message itself: the lookback
             # above is MAX_DAYS, so a visit's source never depends on the
             # period it is read in (a note older than its campaign, 2026-12-09)
-            end = min(end or W.message_end(t), t + timedelta(days=W.MAX_DAYS))
+            end = min(end or W.message_end(t), t + W.longest_after(t))
             out[cid].append((t, src, bool(measured), {**(ref or {}), "sent_at": t}, end))
 
     try:
@@ -293,8 +294,10 @@ def _touch_by_visit(tid: str, rows: Iterable[Dict[str, Any]]) -> List[Tuple[Dict
     known = [t for t in times if t]
     if not ids or not known:
         return [(v, None, False, None) for v in rows]
-    # the longest window a message can have (services/measure_window.MAX_DAYS)
-    msgs = _messages(tid, ids, min(known) - timedelta(days=W.MAX_DAYS), max(known))
+    # the earliest message that can still credit these visits: 15 days back
+    # for the old ones, up to 90 for the new (services/measure_window) — an
+    # old period reads exactly what it read before, as fast
+    msgs = _messages(tid, ids, W.lookback(min(known)), max(known))
     parrains = _parrains(tid, ids)
     out = []
     for v, t in zip(rows, times):

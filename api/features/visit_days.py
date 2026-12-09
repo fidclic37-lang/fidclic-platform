@@ -58,14 +58,20 @@ from services import measure_window as _MW
 
 _db = None
 ENABLED = True                 # False: every figure from the visits (the tests' reference)
-SCHEMA = 4                     # a row summed by another layout is summed again (2: iv, iq; 3: each
-                               # message in its own box, reactions not counted — 2026-11-10; 4: each
-                               # message over its own window, not 15 days — 2026-12-09)
+SCHEMA = 5                     # a row summed by another layout is summed again (2: iv, iq; 3: each
+                               # message in its own box, reactions not counted — 2026-11-10; 5: each
+                               # message over its own window, not 15 days — 2026-12-09; 4 was a
+                               # test build of it)
+# A day before the new rules (services/measure_window.rules_since) adds up the
+# same with either code — every message it can count is an old, 15-day one —
+# so main's rows of those days are kept, never recounted (user, 2026-12-09:
+# yesterday's figures do not move, and no recount burst on the database).
+SAME_BEFORE_RULES = {3}
 MICRO = 1_000_000
 NONE = "~none"                 # the establishment of a visit with no branch_id
 COLL, STAMPS = "visit_days", "visit_days_stamps"
 BV_TTL_S = 600
-WINDOW = timedelta(days=_MW.MAX_DAYS)   # the longest a message is measured (services/measure_window)
+WINDOW = timedelta(days=_MW.MAX_DAYS)   # the longest a new message is measured (services/measure_window)
 VISIT_FIELDS = {"tenant_id", "customer_id", "amount_paid", "visit_time", "items", "branch_id"}
 MSG_FIELDS = {"tenant_id", "customer_id", "type", "sent_at", "campaign_id", "temoin"}
 CAMPAIGN_FIELDS = {"tenant_id", "id", "sent_at", "recipient_ids", "holdout_ids",
@@ -77,6 +83,7 @@ _bv_cache: Dict[str, Tuple[float, str]] = {}
 def init(db):
     global _db
     _db = db
+    _MW.init(db)
     try:
         db[COLL].create_index([("tenant_id", 1), ("day", 1)], unique=True)
         db[COLL].create_index([("tenant_id", 1), ("cand", 1), ("bv", 1)])
@@ -445,9 +452,12 @@ def _register(tid: str, days: List[str]) -> Dict[str, Dict[str, Any]]:
     have = {r["day"]: r for r in _db[COLL].find(
         {"tenant_id": tid, "day": {"$gte": min(days), "$lte": max(days)}}, {"_id": 0})}
     rows, missing = {}, []
+    first_new = day_of(_MW.rules_since())
     for d in days:
         r = have.get(d)
-        if r and r.get("v") == SCHEMA and int(r.get("stamp") or 0) == stamps.get(d, 0):
+        v = r.get("v") if r else None
+        if r and (v == SCHEMA or (v in SAME_BEFORE_RULES and d < first_new)) \
+                and int(r.get("stamp") or 0) == stamps.get(d, 0):
             rows[d] = r
         else:
             missing.append(d)
@@ -623,7 +633,7 @@ def _visits_changed(rows: List[Tuple[str, datetime, Optional[str]]]) -> None:
 
 
 def _window_days(t: datetime) -> Set[str]:
-    out, d, last = set(), day_of(t), day_of(t + WINDOW)
+    out, d, last = set(), day_of(t), day_of(t + _MW.longest_after(t))
     while d <= last:
         out.add(d)
         d = _next(d)

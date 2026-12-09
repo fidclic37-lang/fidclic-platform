@@ -297,6 +297,28 @@ class PreviewIn(BaseModel):
     schedule_at: Optional[str] = None
 
 
+def _came_by(tid: str, visits: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """« CA généré » split (user, 2026-12-09): the visits the campaign brought,
+    and the ones these clients make at their usual rhythm anyway — the client
+    brain's « attendus », as Analyses › Impact FidClic sets them apart. Counts
+    and euros only, never who."""
+    from features import fidclic_impact as FI
+    rows = [{"customer_id": v.get("customer_id"), "visit_time": v.get("visit_time"),
+             "amount_paid": v.get("amount")} for v in visits]
+    try:
+        usual = FI.expected_anyway(tid, rows) if rows else set()
+    except Exception:
+        usual = set()
+    out = {k: {"visits": 0, "revenue": 0.0, "clients": set()} for k in ("campaign", "habit")}
+    for i, v in enumerate(rows):
+        o = out["habit" if i in usual else "campaign"]
+        o["visits"] += 1
+        o["revenue"] += float(v.get("amount_paid") or 0)
+        o["clients"].add(v.get("customer_id"))
+    return {k: {"visits": o["visits"], "revenue": round(o["revenue"], 2), "clients": len(o["clients"])}
+            for k, o in out.items()}
+
+
 @router.post("/api/owner/campaigns/audience-preview")
 def audience_preview(req: PreviewIn, request: Request = None,
                      token_data: TokenData = Depends(require_role(SENDERS, partial_ok=True))):
@@ -435,11 +457,12 @@ def campaign_detail(campaign_id: str, request: Request = None,
             "visit_time": {"$gte": sent_at, "$lte": W.campaign_end(c)},
             **S.visit_filter(scope)}) if ids else []
         delivered = int(c.get("delivered_count") or 0)
+        att = CF.attribution(_db, tid, [c], S.visit_filter(scope), detail=True)[c["id"]]
         stats = {"recipients": len(ids), "delivered": min(delivered, len(ids)) if delivered else None,
                  "opened": len(opened), "open_rate": _pct(len(opened), len(ids)),
                  "clicks": CF.clicks(c), "came_back": len(back),
                  "came_back_rate": _pct(len(back), len(ids)),
-                 "revenue": CF.attribution(_db, tid, [c], S.visit_filter(scope))[c["id"]]["revenue"],
+                 "revenue": att["revenue"], "came_by": _came_by(tid, att.get("visits") or []),
                  "window_days": W.campaign_days(c), "open_window_h": OPEN_WINDOW_H}
         from features import temoin as T
         stats["temoin"] = T.campaign_block(tid, c, at)

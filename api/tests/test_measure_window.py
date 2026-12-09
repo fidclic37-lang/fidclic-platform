@@ -30,6 +30,9 @@ def check(label, cond, show=None):
 
 def main():
     from services import measure_window as W
+    # the new rules from the first start of this code on (user, 2026-12-09:
+    # yesterday's figures never move); these checks are about the new rules
+    W._since = dt.datetime(2000, 1, 1, tzinfo=UTC)
 
     sent = dt.datetime(2026, 12, 10, 9, 0, tzinfo=UTC)          # 10:00 in Paris
 
@@ -99,6 +102,77 @@ def main():
     check("an unknown window (None) is « no date »: drawn", T.hold_count(400, None) == 60)
     check("never the whole send, never more than the messaged side",
           all(T.hold_count(n) <= n * 0.15 for n in range(0, 3000, 7)))
+
+    print("\nCe qui est parti avant les nouvelles règles ne bouge pas")
+    W._since = dt.datetime(2026, 12, 10, 8, 0, tzinfo=UTC)
+    before = dt.datetime(2026, 12, 10, 7, 59, tzinfo=UTC)
+    long_offer = {"sent_at": before, "kind": "offre", "offer": {"end_date": "2027-01-31"}}
+    check("a campaign sent before: 15 days, whatever its own end", W.campaign_days(long_offer) == 15
+          and W.campaign_end(long_offer) == before + dt.timedelta(days=15), W.campaign_end(long_offer))
+    check("…a short one too (3-day offer: 15, as it was)",
+          W.campaign_days({"sent_at": before, "offer": {"end_date": "2026-12-13"}}) == 15)
+    check("…and one with no date (15, not 21)", W.campaign_days({"sent_at": before}) == 15)
+    check("a message sent before: 15 days, even with an offer of its own",
+          W.message_end(before, "2027-01-31") == before + dt.timedelta(days=15)
+          and W.message_end(before) == before + dt.timedelta(days=15))
+    after = W._since
+    check("sent at the first start or later: the new rules",
+          W.campaign_days({"sent_at": after}) == 21 and W.message_end(after) == after + dt.timedelta(days=21))
+    check("the longest a message is read: 15 before, 90 after",
+          W.longest_after(before) == dt.timedelta(days=15) and W.longest_after(after) == dt.timedelta(days=90))
+    check("…what the visits of a period must look back to", W.lookback(before + dt.timedelta(days=3))
+          == before + dt.timedelta(days=3) - dt.timedelta(days=15))
+    later = after + dt.timedelta(days=200)
+    check("…long after: 90 days back", W.lookback(later) == later - dt.timedelta(days=90))
+    soon = after + dt.timedelta(days=20)
+    check("…just after: back to the first start, or 15 days, whichever is earlier",
+          W.lookback(soon) == min(soon - dt.timedelta(days=15), after))
+
+    print("\nLa date des nouvelles règles : écrite une fois, au premier démarrage")
+    import mongomock
+    db = mongomock.MongoClient().db
+    W._since = None
+    W.init(db)
+    first = W.rules_since()
+    check("the first start writes it, about now", first and abs((dt.datetime.now(UTC) - first).total_seconds()) < 60, first)
+    W._since = None
+    db.platform_settings.update_one({"key": W.SINCE_KEY}, {"$set": {"value": first - dt.timedelta(days=5)}})
+    check("a later start reads it back, never moves it on", W.rules_since() == first - dt.timedelta(days=5))
+    W._since = None
+    W.init(db)
+    check("…a second init writes nothing new", W.rules_since() == first - dt.timedelta(days=5)
+          and db.platform_settings.count_documents({"key": W.SINCE_KEY}) == 1)
+
+    class Down:
+        def __getattr__(self, name):
+            raise RuntimeError("no database")
+    W._since = None
+    W.init(Down())
+    got = W.rules_since()
+    check("the database down: the fixed date, never a crash, not remembered",
+          got == W.FALLBACK_SINCE and W._since is None, got)
+
+    print("\nDes dates au bout du calendrier")
+    W._since = dt.datetime(2000, 1, 1, tzinfo=UTC)
+    edge = dt.datetime(9999, 12, 31, 22, 59, tzinfo=UTC)
+    try:
+        ok = (W.campaign_days({"sent_at": edge}) == 0 and W.message_end(edge) >= edge
+              and W.lookback(edge) < edge)
+    except Exception as e:                              # the preview's 500 (pentest, 2026-12-09)
+        ok = repr(e)
+    check("sent on 9999-12-31: no crash", ok is True, ok)
+    last = dt.datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)       # already next year in Paris
+    try:
+        ok = W.days_between(last, last) == 0 and W.campaign_days({"sent_at": last, "visible_until": "9999-12-31"}) == 0
+    except Exception as e:
+        ok = repr(e)
+    check("23:59 UTC on 9999-12-31 (no Paris date): no crash", ok is True, ok)
+    early = dt.datetime(1, 1, 1, 0, 30, tzinfo=UTC)
+    try:
+        ok = W.lookback(early) <= early
+    except Exception as e:
+        ok = repr(e)
+    check("a visit in year 1: no crash", ok is True, ok)
 
     print(f"\n{passed} passed, {failed} failed")
     sys.exit(1 if failed else 0)
