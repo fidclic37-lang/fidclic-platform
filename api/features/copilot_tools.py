@@ -527,9 +527,17 @@ def t_campagnes(c: Ctx, args: Dict[str, Any]):
         except Exception:
             b = None
         if b:
-            item["groupe_temoin"] = ("en attente" if b.get("pending") else
-                                     "mesuré" if b.get("enough") else "pas assez de clients pour mesurer")
-            if b.get("enough") and not b.get("pending"):
+            # never « pas assez de clients » (user, 2026-12-09): a send with
+            # too few témoin clients — or none — is estimated from habits
+            done = b.get("extra_clients") is not None
+            if not done:
+                item["groupe_temoin"] = "en attente (fin de la campagne)"
+            elif b.get("method") == "attendus":
+                item["groupe_temoin"] = "estimé d'après leurs habitudes (pas de groupe témoin)"
+                item["gain_estime_eur"] = _money(b.get("extra_revenue"))
+                item["clients_en_plus_estimes"] = b.get("extra_clients")
+            else:
+                item["groupe_temoin"] = "mesuré avec le groupe témoin"
                 item["gain_mesure_eur"] = _money(b.get("extra_revenue"))
         out.append(item)
     return ({"periode": per["label"], **_iso_range(per), "nombre": len(rows), "campagnes": out},
