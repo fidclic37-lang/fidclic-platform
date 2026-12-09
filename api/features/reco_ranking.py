@@ -272,7 +272,7 @@ def network_for(tenant: Dict[str, Any], key: str) -> Optional[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# « Pourquoi en premier ? »
+# « Pourquoi cette idée ? »
 # ---------------------------------------------------------------------------
 def _eur(x: float) -> str:
     return f"{'+' if x > 0 else ''}{round(x):,} €".replace(",", " ")
@@ -286,13 +286,62 @@ def why(parts: Dict[str, Any], label: str) -> str:
     elif parts.get("net_eur") is not None:
         bits.append(f"Chez les {label} comme vous : {_eur(parts['net_eur'])} par envoi en général")
     if parts.get("shown", 0) >= 3 and parts.get("opened"):
-        bits.append(f"Vous l'ouvrez {parts['opened']} fois sur {parts['shown']}")
+        bits.append(f"Quand elle s'affiche, vous l'ouvrez {parts['opened']} fois sur {parts['shown']}")
     if parts.get("dismissed"):
-        bits.append(f"écartée {parts['dismissed']} fois")
-    if parts.get("shown", 0) < 3 and not parts.get("sends"):
-        bits.append("Idée encore peu essayée chez vous : FidClic IA lui laisse sa chance")
+        bits.append(f"Vous l'avez écartée {parts['dismissed']} fois")
+    if not parts.get("sends"):
+        bits.append("Pas encore de résultat mesuré chez vous")
     text = " · ".join(bits) if bits else "Classée selon l'estimation faite sur vos clients"
     return text[0].upper() + text[1:] + "."
+
+
+def place(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each idea's reason in plain lines (`why_rank.lines`), once the list is
+    final: its place, how its figure was reached, what it brought here (user,
+    2026-12-09: « Pourquoi en premier ? » under the 2nd and the 3rd made no
+    sense). Every line is checked against the list shown: « celle qui peut
+    rapporter le plus » only when it is."""
+    euros = lambda i: _f((i.get("worth") or {}).get("euros"), 0.0)          # noqa: E731
+    n = len(items)
+    for k, item in enumerate(items):
+        w = item.get("why_rank")
+        if not isinstance(w, dict):
+            continue
+        mine = euros(item)
+        above = items[k - 1] if k else None
+        if n == 1:
+            where = "C'est la seule idée du moment."
+        elif not k and mine > 0 and mine >= max(euros(i) for i in items):
+            where = f"N° 1 sur {n} : c'est l'idée qui peut vous rapporter le plus."
+        elif mine <= 0:
+            where = f"N° {k + 1} sur {n} : un conseil, sans gain chiffré."
+        elif above and mine > 0 and euros(above) >= mine:
+            where = f"N° {k + 1} sur {n}, après « {above.get('title')} » ({_eur(euros(above))} estimés)."
+        else:
+            where = (f"N° {k + 1} sur {n}, d'après le gain estimé et les idées que vous avez déjà lancées ou écartées.")
+        lines = [{"label": "Classement", "text": where}]
+        calc = _calculation(item)
+        if calc:
+            lines.append({"label": "Le calcul", "text": calc})
+        text = w.get("learned") or w.get("text")
+        if text and calc and not w.get("sends"):
+            text = f"{text[:-1] if text.endswith('.') else text} : le gain affiché est une estimation, pas une promesse."
+        if text:
+            lines.append({"label": "Chez vous", "text": text})
+        w["lines"] = lines
+    return items
+
+
+def _calculation(item: Dict[str, Any]) -> Optional[str]:
+    """How a campaign's « +48 visites, +1 047 € » is reached; None for advice
+    that targets nobody."""
+    w, people = item.get("worth") or {}, int(_f(item.get("audience"), 0))
+    visits, euros = _f(w.get("visits"), 0.0), _f(w.get("euros"), 0.0)
+    if not item.get("ids") or not people or visits <= 0 or euros <= 0:
+        return None
+    come = "moins d'une visite" if visits < 0.5 else f"environ {round(visits)} visite{'s' if round(visits) > 1 else ''}"
+    return (f"{people} client{'s' if people > 1 else ''} visé{'s' if people > 1 else ''}. D'après la date de leur dernière visite, "
+            f"on attend {come}, à {round(euros / visits)} € de panier moyen : {_eur(euros)}.")
 
 
 # ---------------------------------------------------------------------------
@@ -301,7 +350,7 @@ def why(parts: Dict[str, Any], label: str) -> str:
 def rank(tid: Optional[str], items: List[Dict[str, Any]], base: Callable[[Dict[str, Any], int], float],
          now: Optional[datetime] = None, by: Optional[str] = None) -> List[Dict[str, Any]]:
     """The items, best first by base × learned × what the owner (and `by`,
-    the account looking) told FidClic IA, each with `why_rank`. An advice for
+    the account looking) told FidClic IA, each with `why_rank` (`place` adds its lines). An advice for
     a day the shop is closed is left out. On any failure: the items as they
     came, untouched."""
     if not tid or not items:
@@ -346,7 +395,8 @@ def rank(tid: Optional[str], items: List[Dict[str, Any]], base: Callable[[Dict[s
             item = dict(item)
             said = (parts or {}).get("said")
             text = why({k: v for k, v in (parts or {}).items() if k != "said"}, label)
-            item["why_rank"] = {"text": f"{said}. {text}" if said else text, "m": (parts or {}).get("m", 1.0),
+            item["why_rank"] = {"text": f"{said}. {text}" if said else text, "m": (parts or {}).get("m", 1.0), "learned": text,
+                                "sends": int((parts or {}).get("sends") or 0),
                                 **({"selon": said} if said else {})}
             if "score" in item:                  # a surface that sorts again (Insights' shelves) keeps this order
                 item["score"] = score

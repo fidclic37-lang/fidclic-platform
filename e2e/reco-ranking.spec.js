@@ -1,6 +1,6 @@
 /**
  * La recommandation qui apprend (user, 2026-10-30): every idea card on the
- * Copilote, Insights and the Tableau de bord says « Pourquoi en premier ? »
+ * Copilote, Insights and the Tableau de bord says « Pourquoi cette idée ? »
  * — what was learned for it here (and from shops like this one). Local
  * server only.
  */
@@ -31,7 +31,7 @@ test('each idea says why it is where it is', async ({ page, request }) => {
 
   // Copilote
   await page.goto('/dashboard/ai-assistant');
-  const ask = page.getByRole('button', { name: 'Pourquoi en premier ?' }).first();
+  const ask = page.getByRole('button', { name: 'Pourquoi cette idée ?' }).first();
   await expect(ask).toBeVisible({ timeout: 20_000 });
   await ask.click();
   await expect(page.getByTestId('reco-why').first()).toHaveText(/\S.+\./);
@@ -39,14 +39,14 @@ test('each idea says why it is where it is', async ({ page, request }) => {
 
   // Tableau de bord
   await page.goto('/dashboard');
-  const home = page.getByRole('button', { name: 'Pourquoi en premier ?' }).first();
+  const home = page.getByRole('button', { name: 'Pourquoi cette idée ?' }).first();
   await expect(home).toBeVisible({ timeout: 20_000 });
   await home.click();
   await expect(page.getByTestId('reco-why').first()).toBeVisible();
 
   // Insights
   await page.goto('/dashboard/insights');
-  const ins = page.getByRole('button', { name: 'Pourquoi en premier ?' }).first();
+  const ins = page.getByRole('button', { name: 'Pourquoi cette idée ?' }).first();
   await expect(ins).toBeVisible({ timeout: 20_000 });
   await ins.click();
   await expect(page.getByTestId('reco-why').first()).toBeVisible();
