@@ -126,6 +126,94 @@ def main():
     j, f = ask("Que me conseilles-tu ?", headers=GS.headers("sans_ca"))
     check("an account without Insights: no idea, not even its title", "recommandations" not in f and "idees_deja_affichees" not in f, f)
 
+    # ------------------------------------------------------------------ (user, 2026-12-09)
+    print("\n« Compare mes 3 établissements »")
+    UTC = K.timezone.utc
+    at = lambda y, m, d, h=11: K.datetime(y, m, d, h, tzinfo=K.PARIS).astimezone(UTC)          # noqa: E731
+    now = at(2026, 12, 9, 16)
+    K._now = CT.NOW = lambda: now
+    db.tenants.insert_one({"id": "rt", "slug": "rt", "name": "Royal", "sector": "salon", "plan": "vip", "is_active": True,
+                           "subscription_status": "active", "created_at": K.datetime(2026, 10, 11, 21, 37),      # 23 h 37 in Paris, naive UTC
+                           "branches": [{"id": "main", "name": "Liberté"}, {"id": "pal", "name": "Palissy"}, {"id": "plm", "name": "Monstre"},
+                                        {"id": "old", "name": "Fermé", "status": "closed"}]})
+    db.tenants.insert_one({"id": "zz", "name": "Autre", "plan": "vip", "branches": [{"id": "z1", "name": "Zed"}], "is_active": True})
+    from features import role_perms as RP
+    view = lambda **k: {p: k.get(p, "view") for p in RP.PAGE_KEYS}                              # noqa: E731
+    db.users.insert_many([
+        {"email": "o@rt", "role": "business_owner", "tenant_id": "rt", "active": True},
+        {"email": "m@rt", "role": "manager", "tenant_id": "rt", "active": True, "branch_ids": ["main", "pal"],
+         "perms": {"main": view(ai="edit"), "pal": view(ai="edit", analytics="none")}}])
+    n = 0
+    for sid, k, amt in (("main", 4, 20.0), ("pal", 2, 10.0), ("plm", 3, 30.0)):
+        for i in range(k):
+            n += 1
+            db.visits.insert_one({"id": f"v{n}", "tenant_id": "rt", "customer_id": f"c{n}", "branch_id": sid, "amount_paid": amt,
+                                  "visit_time": at(2026, 12, 1 + i)})
+    db.visits.insert_one({"id": "vz", "tenant_id": "zz", "customer_id": "z", "branch_id": "z1", "amount_paid": 999.0, "visit_time": at(2026, 12, 2)})
+
+    class Req:
+        def __init__(self, store):
+            self.headers, self.query_params = {"x-fidclic-store": store, S.HEADER: store}, {}
+    from features import store_scope as S
+
+    def tool(name, args, email="o@rt", role="business_owner", store="main"):
+        token = type("TD", (), {"email": email, "role": role, "tenant_id": "rt", "view_by": None, "view_only": False})()
+        req = Req(store)
+        r = CT.run(token, req, S.resolve(token, req), name, args, now)
+        return r.get("data") or r
+    r = tool("etablissements", {"periode": "30 derniers jours"})
+    check("the menu on Liberté: the three are compared", [(e["nom"], e["visites"], e["chiffre_affaires_eur"]) for e in r["etablissements"]]
+          == [("Liberté", 4, 80.0), ("Palissy", 2, 20.0), ("Monstre", 3, 90.0)], r)
+    check("…a closed one and another shop's are not", r["nombre"] == 3 and "Zed" not in str(r) and "Fermé" not in str(r), r)
+    r = tool("etablissements", {"periode": "30 derniers jours"}, "m@rt", "manager")
+    check("a manager of two, « Analyses » closed in one: the one he may read", [e["nom"] for e in r["etablissements"]] == ["Liberté"], r)
+    check("…the closed one is said, the third never named", r.get("acces_ferme") == ["Palissy"] and "Monstre" not in str(r), r)
+    check("the figures stay those of the menu's establishment", tool("chiffres", {"periode": "30 derniers jours"})["visites"] == 4)
+
+    import auth
+    OW = {"Authorization": "Bearer " + auth.create_access_token({"sub": "o@rt", "role": "business_owner", "tenant_id": "rt"}), S.HEADER: "main"}
+    j, f = ask("Compare mes 3 établissements", headers=OW)
+    check("the model knows the menu's one, and all three", f.get("etablissements") == {"choisi_dans_le_menu": "Liberté",
+          "du_commerce": ["Liberté", "Palissy", "Monstre"]}, f.get("etablissements"))
+    MG = {"Authorization": "Bearer " + auth.create_access_token({"sub": "m@rt", "role": "manager", "tenant_id": "rt"}), S.HEADER: "main"}
+    j, f = ask("Compare mes 3 établissements", headers=MG)
+    check("a manager of two reads two names", "Monstre" not in json.dumps(f, ensure_ascii=False), f.get("etablissements"))
+
+    print("\n« Mes chiffres des 5 dernières années », deux mois après l'arrivée")
+    check("the day the shop came, in Paris", K.joined_on("rt").isoformat() == "2026-10-11", K.joined_on("rt"))
+    for q in ("Mes chiffres des 5 dernières années", "les 2 dernières années", "Mes chiffres des 12 derniers mois", "my figures for the last 5 years",
+              "Mes chiffres depuis le début", "all time revenue", "mes chiffres sur 90 jours"):
+        j, f = ask(q, headers=OW)
+        p = f["periode_demandee"]
+        check(f"« {q} »: since 11 octobre 2026, said so", (p.get("arrivee_fidclic") or {}).get("le") == "11 octobre 2026"
+              and p["visites"] == 4 and p["du"].startswith("11/10/2026"), p)
+        check("…no « 2 ans au plus », no comparison with before", "2 ans" not in p["libelle"] and "periode_precedente" not in p
+              and p["evolution_visites_pct"] is None, p)
+    check("the prompt says how to answer", "Vous êtes sur FidClic depuis le" in seen["system"])
+    j, f = ask("Mes chiffres des 30 derniers jours", headers=OW)
+    check("30 days fit: nothing changes", "arrivee_fidclic" not in f["periode_demandee"] and "periode_precedente" in f["periode_demandee"], f["periode_demandee"])
+    j, f = ask("Quels sont mes meilleurs clients ?", headers=OW)
+    check("no period asked: never said", "arrivee_fidclic" not in str(f))
+    j, _ = ask("Mes chiffres des 5 dernières années", headers=OW, up=False)
+    check("without the model too", j["reply"].startswith("Vous êtes sur FidClic depuis le 11 octobre 2026.") and "4 visites" in j["reply"], j["reply"])
+    r = tool("chiffres", {"du": "2021-12-09", "au": "2026-12-09"})
+    check("the tool, five years of dates: no refusal, its dates", (r.get("du"), r.get("au"), r.get("visites")) == ("2026-10-11", "2026-12-09", 4), r)
+    check("…no period before", "periode_precedente" not in r and r["arrivee_fidclic"]["le"] == "11 octobre 2026", r)
+    r = tool("chiffres", {"du": "2024-01-01", "au": "2024-12-31"})
+    check("a year before it came: since that day until now", (r.get("du"), r.get("au"), r.get("visites")) == ("2026-10-11", "2026-12-09", 4), r)
+    r = tool("chiffres", {"du": "2026-10-01", "au": "2026-10-31"})
+    check("its first month: from the 11th to the 31st", (r.get("du"), r.get("au")) == ("2026-10-11", "2026-10-31") and "arrivee_fidclic" in r, r)
+    r = tool("chiffres", {"periode": "ce mois", "comparer_annee": True})
+    check("« l'an dernier » at that date: not on FidClic yet, said", "note" in r["annee_precedente"] and "11 octobre 2026" in r["annee_precedente"]["note"], r)
+    for name in ("impact_fidclic", "affluence", "produits", "etablissements", "campagnes", "parrainage", "recompenses", "sources", "clients_top"):
+        r = tool(name, {"periode": "5 dernières années"})
+        check(f"« {name} » over 5 years: says since when", (r.get("arrivee_fidclic") or {}).get("le") == "11 octobre 2026", r)
+    r = tool("chiffres", {"du": "2026-12-05", "au": "2026-12-01"})
+    check("dates the wrong way round: still said", "avant" in str(r), r)
+    db.visits.insert_one({"id": "vi", "tenant_id": "rt", "customer_id": "ci", "branch_id": "pal", "amount_paid": 1.0, "visit_time": at(2025, 3, 2)})
+    check("a visit brought over from before: that day counts", K.joined_on("rt").isoformat() == "2025-03-02", K.joined_on("rt"))
+    check("a shop with neither: nothing is said", K.joined_on("nobody") is None)
+
 
 main()
 print(f"\n{passed} passed, {failed} failed")

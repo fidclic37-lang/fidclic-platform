@@ -195,6 +195,9 @@ def period_of(message: str, at: datetime) -> Dict[str, Any]:
         return out("avant-hier", d, d + timedelta(days=1))
     if re.search(r"\bhier\b|\byesterday\b", m):
         return out("hier", midnight - timedelta(days=1), midnight)
+    if re.search(r"depuis (le (tout )?debut|toujours|l'?ouverture|mon arrivee|mon inscription|que je suis)|"
+                 r"\ball[- ]time\b|\bsince (the )?(beginning|start|opening|i joined|we joined)|\bever\b", m):
+        return last_days("les 2 dernières années (2 ans au plus)", MAX_WORDS_DAYS)
     hit = re.search(r"(\d{1,3})\s*(?:(?:derniers?|dernieres?|passes?|precedents?)\s+)?(jours?|j|semaines?|mois|ans?|annees?|days?|weeks?|months?|years?)\b", m)
     if hit:
         n = max(1, int(hit.group(1)))
@@ -253,6 +256,53 @@ def period_figures(tid: str, per: Dict[str, Any], scope: Optional["S.Scope"] = N
     return {**a, "delta_visits": delta("visits"), "delta_revenue": delta("revenue"), "previous": b, "previous_whole": whole}
 
 
+_MONTHS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
+           "novembre", "décembre")
+
+
+def _long_date(d: date) -> str:
+    return f"{'1er' if d.day == 1 else d.day} {_MONTHS[d.month - 1]} {d.year}"
+
+
+def joined_on(tid: str) -> Optional[date]:
+    """The Paris day this shop came to FidClic: its account, or its first
+    visit when that is older (a shop brought over). None when neither is known."""
+    aware = lambda d: d if d.tzinfo else d.replace(tzinfo=timezone.utc)          # noqa: E731
+    made = (_db.tenants.find_one({"id": tid}, {"_id": 0, "created_at": 1}) or {}).get("created_at")
+    first = (_db.visits.find_one({"tenant_id": tid, "visit_time": {"$type": "date"}}, {"_id": 0, "visit_time": 1},
+                                 sort=[("visit_time", 1)]) or {}).get("visit_time")
+    known = [aware(d).astimezone(PARIS).date() for d in (made, first) if isinstance(d, datetime)]
+    return min(known) if known else None
+
+
+def since_joined(tid: str, per: Dict[str, Any], at: datetime) -> Dict[str, Any]:
+    """A period that starts before the shop came to FidClic (« les 5 dernières
+    années », two months in) is read from that day, and the answer says so
+    (user, 2026-12-09) — not « je ne peux remonter que deux ans », nor a
+    comparison with years nobody was there. `joined` then holds the date. One
+    wholly before it: from that day until now."""
+    day = joined_on(tid)
+    if not day or per["start"].astimezone(PARIS).date() >= day or day > at.astimezone(PARIS).date():
+        return per
+    start = datetime(day.year, day.month, day.day, tzinfo=PARIS).astimezone(timezone.utc)
+    end = per["end"] if per["end"] > start else at
+    until = end.astimezone(PARIS).date()
+    label = f"depuis votre arrivée sur FidClic, le {_long_date(day)}"
+    if until < at.astimezone(PARIS).date():
+        label = f"du {_long_date(day)}, votre arrivée sur FidClic, au {_long_date((end - timedelta(milliseconds=1)).astimezone(PARIS).date())}"
+    return {**per, "label": label, "start": start, "end": end, "prev_start": start - timedelta(microseconds=2),
+            "prev_end": start - timedelta(microseconds=1), "prev_whole_start": None, "prev_whole_end": None, "joined": day}
+
+
+def joined_note(per: Dict[str, Any]) -> Dict[str, Any]:
+    """What the model reads when the period asked starts before that day."""
+    if not per.get("joined"):
+        return {}
+    day = _long_date(per["joined"])
+    return {"arrivee_fidclic": {"le": day, "consigne": f"La période demandée commence avant : dis d'abord « Vous êtes sur "
+                                f"FidClic depuis le {day} », puis les chiffres depuis cette date, sans comparer à avant."}}
+
+
 def prev_dates(per: Dict[str, Any]) -> Dict[str, str]:
     """The first and last day of the period before: what to ask Analyses."""
     day = lambda d: d.astimezone(PARIS).date().isoformat()          # noqa: E731
@@ -268,7 +318,10 @@ def same_hour(per: Dict[str, Any]) -> Optional[str]:
 
 def previous_block(per: Dict[str, Any], whole: Dict[str, Any], cut: Dict[str, Any]) -> Dict[str, Any]:
     """The two figures of the period before, for the model: whole — the one to
-    give, Analyses shows it — and « à la même heure », behind the evolution."""
+    give, Analyses shows it — and « à la même heure », behind the evolution.
+    Nothing to compare with before the shop came to FidClic."""
+    if per.get("joined"):
+        return {}
     until = same_hour(per)
     return {"periode_precedente": {**prev_dates(per), **whole},
             **({"comparaison_a_la_meme_heure": {
@@ -1576,7 +1629,7 @@ def _ideas_facts(recs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def _period_facts(shop, per: Dict[str, Any]) -> Dict[str, Any]:
     f = period_figures(shop.tid, per, getattr(shop, "scope", None))
     loc = lambda d: d.astimezone(PARIS).strftime("%d/%m/%Y %H:%M")   # noqa: E731
-    return {"libelle": per["label"], "du": loc(per["start"]), "au": loc(per["end"]),
+    return {"libelle": per["label"], **joined_note(per), "du": loc(per["start"]), "au": loc(per["end"]),
             "visites": f["visits"], "chiffre_affaires_eur": f["revenue"], "panier_moyen_eur": f["basket"],
             "clients_venus": f["clients"], "evolution_visites_pct": f["delta_visits"],
             "evolution_ca_pct": f["delta_revenue"],
@@ -1603,6 +1656,10 @@ _SYSTEM = (
     "FidClic IA retient » (ce que le commerçant t'a dit de lui) : sers-t'en pour comprendre une question "
     "de suite (« et la semaine dernière ? ») et respecte ce qu'il t'a dit ; les chiffres viennent "
     "toujours des données JSON. "
+    "S'il y a « arrivee_fidclic », la période demandée commence avant l'arrivée du commerce sur FidClic : commence "
+    "par « Vous êtes sur FidClic depuis le … », puis donne ce qui est demandé depuis cette date ; ne parle ni de "
+    "limite de deux ans, ni d'une période d'avant sans visite. Les chiffres sont ceux de l'établissement choisi "
+    "dans le menu (« etablissements ») ; pour les comparer ou en citer un autre, lis l'outil « etablissements ». "
     "Réponds à la question posée et à elle seule. À une question de chiffres, donne les chiffres et ce qu'ils "
     "disent, puis arrête-toi : pas d'offre, de campagne, de relance, de prévision ni de gain estimé que le "
     "commerçant n'a pas demandés, et ne reprends pas ceux des messages précédents. Quand il demande un conseil "
@@ -1640,6 +1697,8 @@ def _fallback(intents: List[str], facts: Dict[str, Any], recs_by_key: Dict[str, 
                       else "la période précédente")
             if p.get("comparaison_a_la_meme_heure"):
                 versus += " à la même heure"
+            if p.get("arrivee_fidclic"):
+                line = f"Vous êtes sur FidClic depuis le {p['arrivee_fidclic']['le']}. {line}"
             parts.append(line + (f" ({'+' if ev >= 0 else ''}{ev} % vs {versus})." if ev is not None else "."))
         elif r:
             parts.append(f"{r['title']} : impact estimé {', '.join(m['label'] for m in r['metrics'])}.")
@@ -1766,6 +1825,8 @@ def answer(token_data: TokenData, request, message: str, record: bool = True) ->
     by_key = {r["key"]: r for r in _for(token_data, _library(shop))} if "insights" in pages else {}
     fc = forecast_week(shop)
     per = period_of(message, shop.at)
+    if per["explicit"]:
+        per = since_joined(tid, per, shop.at)
     facts = _facts(shop, recs, fc, per)
     # The page's ideas are given only to a request that names them; any other
     # request for an idea knows which ones it must not repeat.
@@ -1776,7 +1837,11 @@ def answer(token_data: TokenData, request, message: str, record: bool = True) ->
     if idea:
         facts["idees_deja_affichees"] = [r["title"] for r in recs if r["key"] not in named][:9]
     used = shop.used
-    if scope.ids is not None:
+    from features import team_access as TA
+    mine = [x["name"] for x in TA.stores(tid) if x["id"] in (S.resolve(token_data, None, requested=S.ALL).ids or [x["id"]])]
+    if len(mine) > 1:                    # the menu's choice, and what can be compared (« compare mes 3 établissements »)
+        facts["etablissements"] = {"choisi_dans_le_menu": scope.describe()["label"], "du_commerce": mine}
+    elif scope.ids is not None:
         facts["etablissements"] = scope.describe()["label"]
     facts["campagnes_recentes"] = [{"modele": k, "le": v["at"].date().isoformat(), "statut": v["status"]}
                                    for k, v in used.items()]
