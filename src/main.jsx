@@ -44,12 +44,30 @@ if (typeof document !== 'undefined' && typeof HTMLInputElement === 'function') {
 // Removing a text node removes its <font>; a text React changes is put back
 // in place of its stale <font>, and the browser translates it again.
 // (Loaders also carry key="loading", so React drops the whole element.)
+//
+// The texts of one element are one sentence (« {n} client{s} »): when one of
+// them changes, all of them are put back, so the whole sentence is read again
+// — « 62 customerss » was the new « s » beside an old « customers ». And a text
+// that changes while a translation is on its way gets the old one: « 0
+// customers » over a list of 1 069 (user, 2026-12-09). The first translation
+// to land after such a change is put back once, and read again.
 if (typeof Node === 'function' && Node.prototype && !Node.prototype.__fcTranslateSafe) {
   const isFont = (n) => !!n && n.nodeName === 'FONT';
   const stand = new WeakMap();                   // text node → the <font> nodes showing it
-  const link = (text, fonts) => {
+  const sentences = new WeakMap();               // element → its texts a <font> has stood in for
+  const changed = new WeakMap();                 // element → when React last changed a text of it still in French
+  const IN_FLIGHT = 10000;                       // ms a translation already read may take to land
+  const link = (text, fonts, parent) => {
     const list = fonts.filter(isFont);
     if (!list.length) return;
+    if (!sentences.has(parent)) sentences.set(parent, new Set());
+    sentences.get(parent).add(text);
+    if (changed.has(parent)) {
+      const recent = Date.now() - changed.get(parent) < IN_FLIGHT;
+      changed.delete(parent);
+      // once Chrome has finished putting its own nodes in
+      if (recent) queueMicrotask(() => readAgain(parent));
+    }
     const had = stand.get(text) || [];
     stand.set(text, [...had, ...list.filter((f) => !had.includes(f))]);
   };
@@ -63,17 +81,17 @@ if (typeof Node === 'function' && Node.prototype && !Node.prototype.__fcTranslat
       const fonts = [...r.addedNodes].filter(isFont);
       const texts = [...r.removedNodes].filter((n) => n.nodeType === 3);
       if (texts.length && fonts.length) {                       // 1. replaced in one step
-        texts.forEach((t) => link(t, fonts));
+        texts.forEach((t) => link(t, fonts, r.target));
         continue;
       }
       if (fonts.length && r.nextSibling && r.nextSibling.nodeType === 3) {
-        link(r.nextSibling, fonts);                             // 2./3./4. <font> put just before its text
+        link(r.nextSibling, fonts, r.target);                             // 2./3./4. <font> put just before its text
       }
       for (const t of texts) {                                  // 3. text moved inside its <font>
         if (!isFont(t.parentNode)) continue;
         let f = t.parentNode;
         while (isFont(f.parentNode)) f = f.parentNode;
-        link(t, [f]);
+        link(t, [f], r.target);
       }
     }
   };
@@ -94,9 +112,33 @@ if (typeof Node === 'function' && Node.prototype && !Node.prototype.__fcTranslat
   };
 
   const removeChild = Node.prototype.removeChild;
+  const insertBefore = Node.prototype.insertBefore;
+  const appendChild = Node.prototype.appendChild;
+  // A sentence back in its own words, for the browser to translate afresh.
+  const readAgain = (parent) => {
+    for (const t of sentences.get(parent) || []) {
+      const fonts = standIns(t).filter((f) => f.parentNode === parent);
+      if (!fonts.length) continue;
+      insertBefore.call(parent, t, fonts[0]);
+      for (const f of fonts) if (f.parentNode === parent) removeChild.call(parent, f);
+    }
+  };
+  // React changed a text of this element, on the page.
+  const sentenceChanged = (parent) => {
+    if (!parent || !parent.isConnected || isFont(parent)) return;
+    const shown = [...(sentences.get(parent) || [])].some((t) => standIns(t).some((f) => f.parentNode === parent));
+    if (shown) readAgain(parent);
+    else changed.set(parent, Date.now());
+  };
+  Node.prototype.appendChild = function patchedAppendChild(node) {
+    const done = appendChild.call(this, node);
+    if (node && node.nodeType === 3) sentenceChanged(this);
+    return done;
+  };
   Node.prototype.removeChild = function patchedRemoveChild(child) {
     if (child && child.nodeType === 3) {
       for (const f of standIns(child)) removeChild.call(f.parentNode, f);
+      if (sentences.has(this)) { sentences.get(this).delete(child); readAgain(this); }
       if (child.parentNode !== this) {
         const f = outerFont(child, this);
         if (f) { removeChild.call(this, f); return child; }
@@ -108,13 +150,14 @@ if (typeof Node === 'function' && Node.prototype && !Node.prototype.__fcTranslat
     }
     return removeChild.call(this, child);
   };
-  const insertBefore = Node.prototype.insertBefore;
   Node.prototype.insertBefore = function patchedInsertBefore(newNode, ref) {
+    let at = ref;
     if (ref && ref.parentNode !== this) {
-      const f = standIns(ref).find((x) => x.parentNode === this) || (ref.nodeType === 3 ? outerFont(ref, this) : null);
-      return insertBefore.call(this, newNode, f || null);
+      at = standIns(ref).find((x) => x.parentNode === this) || (ref.nodeType === 3 ? outerFont(ref, this) : null);
     }
-    return insertBefore.call(this, newNode, ref);
+    const done = insertBefore.call(this, newNode, at || null);
+    if (newNode && newNode.nodeType === 3) sentenceChanged(this);
+    return done;
   };
   // A text React changes after translation: written into its own node, off
   // screen or emptied. Put it back in place of its stale translation; the
@@ -128,11 +171,13 @@ if (typeof Node === 'function' && Node.prototype && !Node.prototype.__fcTranslat
         if (this.nodeType !== 3) return;
         const fonts = standIns(this);
         const moved = !this.parentNode ? null : (isFont(this.parentNode) ? this.parentNode : null);
-        if (!fonts.length && !moved) return;
+        if (!fonts.length && !moved) { sentenceChanged(this.parentNode); return; }
         const anchor = fonts[0] || (() => { let f = moved; while (isFont(f.parentNode)) f = f.parentNode; return f; })();
         if (!anchor.parentNode) return;
-        insertBefore.call(anchor.parentNode, this, anchor);
+        const parent = anchor.parentNode;
+        insertBefore.call(parent, this, anchor);
         for (const f of [...fonts, anchor]) if (f.parentNode && f !== this) removeChild.call(f.parentNode, f);
+        readAgain(parent);
       },
     });
   }
