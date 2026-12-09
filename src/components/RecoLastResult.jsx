@@ -16,12 +16,14 @@ export default function RecoLastResult({ r, className = '' }) {
 }
 
 /**
- * « Pourquoi en premier ? » — what the ranking learned for this idea here and
- * from shops like this one (api/features/reco_ranking.py `why`, 2026-10-30).
+ * « Pourquoi cette idée ? » — its place, how its figure was reached, what it
+ * brought here (api/features/reco_ranking.py `place` and `why`). It read
+ * « Pourquoi en premier ? » under every card, the third too (user, 2026-12-09).
  */
 export function RecoWhy({ r, className = '' }) {
   const [open, setOpen] = useState(false);
   const t = r?.why_rank?.text;
+  const lines = r?.why_rank?.lines;        // the Copilote's; Insights and the Tableau de bord have the sentence alone
   // « Ce que FidClic IA retient » changed this advice (2026-10-30): said on the card, not behind the toggle
   const said = r?.why_rank?.selon;
   if (!t) return null;
@@ -29,8 +31,14 @@ export function RecoWhy({ r, className = '' }) {
     <div className={className}>
       {said && <p data-testid="reco-said" className="mb-1 text-[11.5px] font-medium leading-snug text-[#7C3AED]">{said}</p>}
       <button type="button" aria-expanded={open} onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); }}
-              className="text-[11.5px] font-semibold text-[#2F6BFF] hover:underline">Pourquoi en premier ?</button>
-      {open && <p data-testid="reco-why" className="mt-1 rounded-lg bg-[#F8FAFF] px-2.5 py-1.5 text-[11.5px] leading-snug text-[#475569]">{t}</p>}
+              className="text-[11.5px] font-semibold text-[#2F6BFF] hover:underline">Pourquoi cette idée ?</button>
+      {open && (
+        <div data-testid="reco-why" className="mt-1 space-y-1 rounded-lg bg-[#F8FAFF] px-2.5 py-1.5 text-left text-[11.5px] leading-snug text-[#475569]">
+          {lines?.length
+            ? lines.map((x) => <p key={x.label}><strong className="font-semibold text-[#0B1C3F]">{x.label} :</strong> {x.text}</p>)
+            : <p>{t}</p>}
+        </div>
+      )}
     </div>
   );
 }

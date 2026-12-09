@@ -100,6 +100,11 @@ def _last_instant(d: date) -> datetime:
     return _midnight(d + timedelta(days=1)) - timedelta(microseconds=1)
 
 
+def last_instant(d: date) -> datetime:
+    """The last moment of a Paris day, in UTC."""
+    return _last_instant(d)
+
+
 def span(days: Any = None, date_from: Optional[str] = None, date_to: Optional[str] = None,
          now: Optional[datetime] = None) -> Span:
     """The period of a page: `days` back from today as before, or the Paris

@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -443,12 +444,8 @@ def _build(tid: str, days: List[str], stamps: Dict[str, int], bv: str) -> Dict[s
     return out
 
 
-def _register(tid: str, days: List[str]) -> Dict[str, Dict[str, Any]]:
-    """{day: row} for these finished days, each one current."""
-    if not days:
-        return {}
-    _open(tid)
-    stamps = _stamps(tid, days)
+def _current(tid: str, days: List[str], stamps: Dict[str, int]) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    """The kept rows of these days that are still right, and the days left."""
     have = {r["day"]: r for r in _db[COLL].find(
         {"tenant_id": tid, "day": {"$gte": min(days), "$lte": max(days)}}, {"_id": 0})}
     rows, missing = {}, []
@@ -461,9 +458,62 @@ def _register(tid: str, days: List[str]) -> Dict[str, Dict[str, Any]]:
             rows[d] = r
         else:
             missing.append(d)
+    return rows, missing
+
+
+# One sum at a time per shop, in this server: a page asks several questions at
+# once, and each summed the same cold days (2026-12-09). The others wait for
+# the first, then read what it kept. Never longer than WAIT_S — a sum that
+# hangs or fails blocks nobody: they sum the days themselves, as before.
+WAIT_S = 15
+_summing: Dict[str, Any] = {}
+
+
+def _build_once(tid: str, missing: List[str], stamps: Dict[str, int], bv: str) -> Dict[str, Dict[str, Any]]:
+    lock = _summing.setdefault(tid, threading.Lock())
+    rows: Dict[str, Dict[str, Any]] = {}
+    mine = lock.acquire(blocking=False)
+    if not mine:
+        mine = lock.acquire(timeout=WAIT_S)
+        # what the other read kept — its stamps read again, before the visits
+        stamps = _stamps(tid, missing)
+        rows, missing = _current(tid, missing, stamps)
+    try:
+        before = _before_first_visit(tid, missing)
+        rows.update({d: {"tenant_id": tid, "day": d, "stores": []} for d in before})
+        missing = [d for d in missing if d not in before]
+        if missing:
+            rows.update(_build(tid, missing, stamps, bv))
+        return rows
+    finally:
+        if mine:
+            lock.release()
+
+
+def _before_first_visit(tid: str, days: List[str]) -> Set[str]:
+    """Of these days, those before the first visit any of them holds: empty,
+    and not worth a row. Twelve months asked of a shop open six weeks wrote
+    700 of them, and Atlas M0 does 100 operations a second. Looked up on each
+    read (one read, never for a few days), so an older visit added later counts."""
+    if len(days) < 8:
+        return set()
+    first = _db.visits.find_one(
+        {"tenant_id": tid, "visit_time": {"$gte": day_start(min(days)), "$lt": day_start(_next(max(days)))}},
+        {"_id": 0, "visit_time": 1}, sort=[("visit_time", 1)])
+    start = day_of(_aware(first["visit_time"])) if first else _next(max(days))
+    return {d for d in days if d < start}
+
+
+def _register(tid: str, days: List[str]) -> Dict[str, Dict[str, Any]]:
+    """{day: row} for these finished days, each one current."""
+    if not days:
+        return {}
+    _open(tid)
+    stamps = _stamps(tid, days)
+    rows, missing = _current(tid, days, stamps)
     bv = brain_version(tid)
     if missing:
-        rows.update(_build(tid, missing, stamps, bv))
+        rows.update(_build_once(tid, missing, stamps, bv))
     if any(r.get("cand") and r.get("bv") != bv for r in rows.values()):
         try:
             from features import ai_jobs

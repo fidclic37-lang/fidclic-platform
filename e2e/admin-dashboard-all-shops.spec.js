@@ -15,13 +15,18 @@ test('CA and Impact FidClic open every shop, and add up', async ({ page, request
   page.on('pageerror', (e) => errors.push(e.message));
   const login = await (await request.post('/api/auth/login', { data: ADMIN })).json();
   const A = { Authorization: `Bearer ${login.access_token}` };
-  const dash = await (await request.get('/api/admin/dashboard', { headers: A })).json();
+  // Whole days on both sides: « the last 30 days » slides every second, and the
+  // tiles are kept 60 s — a demo visit leaving the window between the two
+  // reads made the list 3,49 € short of its tile (CI, 2026-12-09).
+  const day = (n) => new Date(Date.now() - n * 86400e3).toISOString().slice(0, 10);
+  const span = `?from=${day(29)}&to=${day(0)}`;
+  const dash = await (await request.get(`/api/admin/dashboard${span}`, { headers: A })).json();
   const K = Object.fromEntries(dash.kpis.map((k) => [k.key, k]));
   expect(K.impact).toBeTruthy();
-  const ca = await (await request.get('/api/admin/dashboard/list/ca', { headers: A })).json();
+  const ca = await (await request.get(`/api/admin/dashboard/list/ca${span}`, { headers: A })).json();
   const sum = ca.rows.reduce((a, r) => a + (r.metric || 0), 0);
   expect(Math.abs(sum - K.ca.value)).toBeLessThan(0.05);
-  const imp = await (await request.get('/api/admin/dashboard/list/impact', { headers: A })).json();
+  const imp = await (await request.get(`/api/admin/dashboard/list/impact${span}`, { headers: A })).json();
   expect(imp.rows.length).toBe(ca.rows.length);
   expect(Math.abs(imp.rows.reduce((a, r) => a + (r.metric || 0), 0) - K.impact.value)).toBeLessThan(0.05);
 
