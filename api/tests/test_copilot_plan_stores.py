@@ -187,6 +187,31 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check("the plan is shown", ps.get("available"), ps)
     check("…the old document is read as is (not rebuilt)", [s["id"] for s in ps["steps"]] == ["old-step"], ps.get("steps"))
     check("…still one document for that shop", db.copilot_plans.count_documents({"tenant_id": "solo"}) == 1)
+    http("POST", "/api/owner/copilot/plan/rebuild", H("o@solo.fr", "business_owner", "solo"))
+    solo = list(db.copilot_plans.find({"tenant_id": "solo"}, {"_id": 0, "store": 1}))
+    check("rebuilt: still one document, now named « all »", solo == [{"store": "all"}], solo)
+
+    # Two first loads at once: the second upsert meets the unique index. It
+    # must read the plan the first one wrote, never fail the page.
+    import pymongo.errors as PE
+    real = K._db.copilot_plans.update_one
+    calls = {"n": 0}
+
+    def racing(q, u, upsert=False, **kw):
+        calls["n"] += 1
+        if upsert and calls["n"] == 1:
+            real(q, u, upsert=True)                      # the other request won
+            raise PE.DuplicateKeyError("E11000 duplicate key")
+        return real(q, u, upsert=upsert, **kw)
+    db.copilot_plans.delete_many({"tenant_id": "solo"})
+    K._db.copilot_plans.update_one = racing
+    try:
+        r = http("GET", "/api/owner/copilot/page", H("o@solo.fr", "business_owner", "solo"))
+    finally:
+        K._db.copilot_plans.update_one = real
+    check("a concurrent first load: the page still answers with the plan",
+          r.status_code == 200 and r.json()["plan"].get("available"), r.text[:300])
+
     alerts = K.pending_alerts("solo", now)
     check("its bell has no store name to add", all("(" not in a["title"].split(":")[0] for a in alerts), alerts)
 

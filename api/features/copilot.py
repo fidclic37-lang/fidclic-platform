@@ -66,6 +66,7 @@ from auth import require_role
 from features import copilot_memory as CM
 from features import copilot_tools as CT
 from features import store_scope as S
+from pymongo.errors import DuplicateKeyError
 from models import TokenData
 from services import playbooks as PB
 
@@ -971,13 +972,21 @@ def _build_plan(shop, recs: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def _plan(shop, recs: List[Dict[str, Any]], rebuild: bool = False) -> Dict[str, Any]:
-    q = _plan_q(shop.tid, _store_key(shop.scope))
-    doc = _db.copilot_plans.find_one(q, {"_id": 0})
+    key = _store_key(shop.scope)
+    q = {"tenant_id": shop.tid, "store": key}
+    doc = _db.copilot_plans.find_one(_plan_q(shop.tid, key), {"_id": 0})
+    if doc and doc.get("store") is None:
+        # saved before plans were per store: the whole shop's, named so now —
+        # an equality query, which the upsert below can retry on a race
+        _db.copilot_plans.update_one({"tenant_id": shop.tid, "store": None}, {"$set": {"store": key}})
     expired = doc and date.fromisoformat(doc["start"]) + timedelta(days=7) <= shop.at.date()
     if not doc or expired or rebuild:
         fresh = _build_plan(shop, recs)
         fresh["autopilot"] = bool(doc and doc.get("autopilot"))
-        _db.copilot_plans.update_one(q, {"$set": fresh}, upsert=True)
+        try:
+            _db.copilot_plans.update_one(q, {"$set": fresh}, upsert=True)
+        except DuplicateKeyError:
+            pass                          # two first loads at once: the other one's plan is read below
         doc = _db.copilot_plans.find_one(q, {"_id": 0})
     return doc
 
