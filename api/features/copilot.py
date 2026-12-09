@@ -617,7 +617,7 @@ def _library(shop) -> List[Dict[str, Any]]:
     dormant = E._inactive(shop)
     campaign("relance_inactifs", "Clients inactifs", "rose", "users",
              f"Relancer {len(dormant)} clients inactifs",
-             "Ces clients n'ont pas visité votre commerce depuis 30 jours.",
+             f"Ces clients n'ont pas visité votre commerce depuis plus de {E._active_days(shop)} jours.",
              dormant, "relance_inactifs", "Lancer la campagne")
 
     best = E._best_weekday(shop)
@@ -759,7 +759,23 @@ def recommendations(shop) -> List[Dict[str, Any]]:
 
 
 def _public(i: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: v for k, v in i.items() if k not in ("score", "ids")}
+    """What the page gets: never the clients' ids — `segment` opens them on
+    the Segmentation page (segmentation.members)."""
+    out = {k: v for k, v in i.items() if k not in ("score", "ids")}
+    if i.get("ids"):
+        out["segment"] = f"reco:{i['key']}"
+    return out
+
+
+def reco_segment(key: str, token_data: TokenData, request=None) -> Optional[Dict[str, Any]]:
+    """The recommendation `key` with its clients, for « Voir le segment » (user,
+    2026-12-09: it opened the whole Segmentation page). The establishment
+    chosen in the menu; None for an idea that targets nobody, or one this
+    account may not read."""
+    if "insights" not in _open_pages(token_data, request):
+        return None
+    shop = _engine().Shop(token_data.tenant_id, _now(), S.resolve(token_data, request))
+    return next((r for r in _for(token_data, _library(shop)) if r["key"] == key and r.get("ids")), None)
 
 
 # ---------------------------------------------------------------------------
@@ -1145,6 +1161,8 @@ def page(horizon: int = 30, days: int = 7, request: Request = None,
     cap = plan_limits.ai_recommendation_limit(token_data.tenant_id)
     if cap is not None:
         recs = recs[:cap]
+    from features import reco_ranking as RR
+    RR.place(recs)                                        # « Pourquoi cette idée ? », on the final list
     fc = forecast_week(shop)
     opps = opportunities(shop, fc) if "insights" in pages else []
     if "analytics" not in pages:             # the figures are the Analyses page's

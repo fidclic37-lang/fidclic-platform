@@ -1026,7 +1026,15 @@ def members(segment_id: str, request: Request = None,
     """Who is in it, right now — for "Voir" and for handing to a campaign."""
     tid = token_data.tenant_id
     at = _now()
-    if segment_id.startswith("model:"):
+    reco = None
+    if segment_id.startswith("reco:"):
+        # « Voir le segment » of a recommendation: exactly the clients it counts
+        from features import copilot as K
+        reco = K.reco_segment(segment_id.split(":", 1)[1], token_data, request)
+        if not reco:
+            raise HTTPException(status_code=404, detail="Cette recommandation n'est plus d'actualité.")
+        name, rules = reco.get("chip") or reco["title"], []
+    elif segment_id.startswith("model:"):
         model = next((m for m in _models(tid) if m["key"] == segment_id.split(":", 1)[1]), None)
         if not model:
             raise HTTPException(status_code=404, detail="Segment introuvable")
@@ -1041,9 +1049,14 @@ def members(segment_id: str, request: Request = None,
     # Only the clients of the establishments the caller may see.
     learn(token_data.tenant_id)
     people = list(_db.customers.find(S.customer_filter(S.resolve(token_data, request)), {"_id": 0}))
-    matched = evaluate(tid, rules, people, at=at)
+    if reco:
+        chosen = set(reco["ids"])
+        matched = [c for c in people if c["id"] in chosen]
+    else:
+        matched = evaluate(tid, rules, people, at=at)
     return {
-        "id": segment_id, "name": name, "summary": describe(rules),
+        "id": segment_id, "name": name, "summary": [{"text": reco["body"]}] if reco else describe(rules),
+        **({"reco": {"key": reco["key"], "title": reco["title"], "cta": reco["cta"]}} if reco else {}),
         "count": len(matched),
         "ids": [c["id"] for c in matched],
         "clients": [{"id": c["id"], "name": c.get("name") or "Client",

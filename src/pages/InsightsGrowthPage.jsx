@@ -192,7 +192,7 @@ const CtaButton = ({ item, onAct, busy, full = false }) => {
       {item.cta.label}
     </button>
   );
-  // « La dernière fois : +X € » and « Pourquoi en premier ? » under the button
+  // « La dernière fois : +X € » and « Pourquoi cette idée ? » under the button
   if (!item.last_result?.text && !item.why_rank?.text) return button;
   return (
     <span className={`${full ? 'flex w-full' : 'inline-flex'} flex-col items-stretch gap-1`}>

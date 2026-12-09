@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAnchoredMenu } from '../lib/anchoredMenu';
 import { canEdit } from '../lib/pagePerms';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Users, Plus, ArrowRight, Star, Gift, ShoppingCart, MapPin, Target, Send,
   Search, MoreVertical, Loader2, X, Trash2, CalendarDays, Coins, Info,
@@ -430,6 +430,20 @@ export default function SegmentationPage() {
   const menuFor = menu.openId;
   const setMenuFor = () => menu.close();          // only ever asked to close
   const [viewing, setViewing] = useState(null);
+  // « Voir le segment concerné » of a Copilote idea: ?segment=reco:<idea> shows
+  // that idea's clients at the top, before the shop's other segments.
+  const [params, setParams] = useSearchParams();
+  const wanted = params.get('segment') || '';
+  const [focus, setFocus] = useState(null);
+  useEffect(() => {
+    if (!wanted) { setFocus(null); return undefined; }
+    let alive = true;
+    ownerAPI.segmentClients(encodeURIComponent(wanted))
+      .then(({ data }) => { if (alive) { setFocus(data); setError(''); } })
+      .catch((e) => { if (alive) { setFocus(null); setError(e?.response?.data?.detail || "Impossible d'ouvrir ce segment."); } });
+    return () => { alive = false; };
+  }, [wanted]);
+  const closeFocus = () => { const q = new URLSearchParams(params); q.delete('segment'); setParams(q, { replace: true }); };
 
   const load = useCallback(() => {
     setLoading(true);
@@ -476,6 +490,13 @@ export default function SegmentationPage() {
   // Every "Créer une campagne" opens the composer with this segment's members
   // already chosen — the tips with their own campaign, rows with their segment.
   const toCampaign = (row) => {
+    const cta = row?.reco?.cta;               // a Copilote idea: its own campaign, as its button opens it
+    if (cta?.kind === 'template') {
+      const q = new URLSearchParams({ template: cta.template, from: 'copilote' });
+      if (cta.day !== undefined && cta.day !== null) q.set('day', String(cta.day));
+      navigate(`/dashboard/campaigns?${q.toString()}`);
+      return;
+    }
     const template = row?.template || (row?.id ? `seg:${row.id}` : null);
     navigate(template ? `/dashboard/campaigns?template=${encodeURIComponent(template)}` : '/dashboard/campaigns');
   };
@@ -518,6 +539,54 @@ export default function SegmentationPage() {
         </div>
       )}
       {error && <p className="mb-4 rounded-xl bg-[#FEECEC] px-4 py-2.5 text-[12.5px] text-[#C0392B]">{error}</p>}
+
+      {focus && (
+        <Panel className="mb-4 border-[#2F6BFF] p-5">
+          <div data-testid="segment-focus">
+            <div className="flex flex-wrap items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#EEF3FF] text-[#2F6BFF]"><Users size={18} /></span>
+              <div className="min-w-0 flex-1">
+                <p className="text-[11.5px] font-bold uppercase tracking-[0.1em] text-[#2F6BFF]">
+                  {focus.reco ? 'Segment de la recommandation' : 'Segment'}
+                </p>
+                <h2 className="text-[17px] font-bold text-[#0B1C3F]">{focus.reco?.title || focus.name}</h2>
+                {focus.summary?.length > 0 && (
+                  <p className="mt-0.5 text-[12.5px] text-[#64748B]">{focus.summary.map((x) => x.text).join(' · ')}</p>
+                )}
+                <p className="mt-1 text-[12.5px] font-semibold text-[#334155]" data-testid="segment-focus-count">
+                  {nf(focus.count)} client{focus.count > 1 ? 's' : ''}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" onClick={() => setViewing(focus)}
+                        className="rounded-xl border border-[#E6EEFB] px-4 py-2.5 text-[13px] font-semibold text-[#334155] hover:border-[#2F6BFF]">
+                  Voir toute la liste
+                </button>
+                <button type="button" onClick={() => toCampaign(focus)} disabled={!focus.count}
+                        className="inline-flex items-center gap-2 rounded-xl bg-[#2F6BFF] px-4 py-2.5 text-[13px] font-semibold text-white disabled:opacity-50">
+                  <Send size={14} /> Créer une campagne
+                </button>
+                <button type="button" onClick={closeFocus} aria-label="Fermer ce segment" title="Fermer" className="p-1 text-[#94A3B8] hover:text-[#334155]">
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            {focus.clients?.length > 0 && (
+              <ul className="mt-3 grid gap-1.5 sm:grid-cols-2 xl:grid-cols-3">
+                {focus.clients.slice(0, 9).map((c) => (
+                  <li key={c.id} className="flex items-center justify-between gap-3 rounded-lg bg-[#F8FAFF] px-3 py-2 text-[12.5px]">
+                    <span translate="no" className="notranslate truncate font-medium text-[#0B1C3F]">{c.name}</span>
+                    <span className="shrink-0 text-[11.5px] text-[#64748B]">
+                      {nf(c.visits)} visite{c.visits > 1 ? 's' : ''}
+                      {c.last_visit ? ` · le ${new Date(c.last_visit).toLocaleDateString('fr-FR')}` : ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </Panel>
+      )}
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {(d?.strip || []).map((s, i) => <Stat key={s.key} s={s} i={i} />)}

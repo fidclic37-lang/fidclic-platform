@@ -798,10 +798,14 @@ export default function CopilotPage() {
                 <Send size={15} className="text-[#2F6BFF]" /> Personnaliser le message avant l'envoi
               </button>
             )}
-            <button type="button" onClick={() => { setModal(null); navigate('/dashboard/segmentation'); }}
-                    className="flex w-full items-center gap-2 rounded-xl border border-[#E6EEFB] px-3 py-2.5 text-left text-[13px] font-medium text-[#334155] hover:border-[#2F6BFF]">
-              <Users size={15} className="text-[#2F6BFF]" /> Voir les segments de clients
-            </button>
+            {/* the clients of THIS idea, not the whole Segmentation page (user, 2026-12-09) */}
+            {modal.rec.segment && (
+              <button type="button" data-testid="reco-segment"
+                      onClick={() => { const s = modal.rec.segment; setModal(null); navigate(`/dashboard/segmentation?segment=${encodeURIComponent(s)}`); }}
+                      className="flex w-full items-center gap-2 rounded-xl border border-[#E6EEFB] px-3 py-2.5 text-left text-[13px] font-medium text-[#334155] hover:border-[#2F6BFF]">
+                <Users size={15} className="text-[#2F6BFF]" /> Voir le segment concerné ({nf(modal.rec.audience)} client{modal.rec.audience > 1 ? 's' : ''})
+              </button>
+            )}
             {[['later', 'Me le rappeler dans 7 jours'], ['not_relevant', 'Ne plus me proposer']].map(([k, l]) => (
               <button key={k} type="button" onClick={() => { setModal(null); feedback(modal.rec, k); }}
                       className="flex w-full items-center gap-2 rounded-xl border border-[#E6EEFB] px-3 py-2.5 text-left text-[13px] font-medium text-[#334155] hover:border-[#2F6BFF]">
