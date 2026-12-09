@@ -39,6 +39,12 @@ they cancel out.
                  sends from the new rules' start (measure_window.rules_since):
                  older ones stay as they were. Pooled with the témoin sends on
                  Analyses › Impact FidClic (« mixte », both parts shown).
+    Each visit   in that total a visit counts once (user, 2026-12-09): small
+    once         sends to the same clients overlap, so a visit goes to the
+                 latest whose window is open, like CA FidClic — and the
+                 habit's chance is shared out the same way. A client also in a
+                 témoin send: that send keeps the visit (its figure never
+                 moves). One campaign's own page keeps its own window.
     Headline     under HEADLINE_EUROS (100 €) the clients come first, the €
                  stays behind « Comment c'est calculé ? » (user, 2026-12-09).
     Owner        ON by default, switchable in Paramètres (« pas mesuré » then);
@@ -283,6 +289,118 @@ def _known(c: Dict[str, Any], snap: Optional[Dict[str, Any]]) -> Chances:
     return {(cid, at): float(x) for cid, x in (snap or {}).get("p") or []}
 
 
+Spans = Dict[Tuple[str, datetime], List[Tuple[datetime, datetime]]]   # (client, sent at) → the moments it answers for
+
+
+def _one_a_day(rows: Iterable[Row]) -> List[Row]:
+    """Several sends to one client on one day (Paris) are one message: from
+    the first, until the last of their windows ends."""
+    days: Dict[Tuple[str, Any], List[datetime]] = {}
+    for cid, at, _, end in rows:
+        s = days.setdefault((cid, at.astimezone(W.PARIS).date()), [at, end])
+        s[0], s[1] = min(s[0], at), max(s[1], end)
+    return [(cid, at, False, end) for (cid, _), (at, end) in days.items()]
+
+
+def _minus(span: Tuple[datetime, datetime], cuts: Iterable[Tuple[datetime, datetime]]) -> List[Tuple[datetime, datetime]]:
+    """What is left of one span (start, end] once `cuts` (sorted) are out."""
+    at, end = span
+    out = []
+    for a, b in cuts:
+        if a >= end:
+            break
+        if b <= at:
+            continue
+        if a > at:
+            out.append((at, a))
+        at = max(at, b)
+    if at < end:
+        out.append((at, end))
+    return out
+
+
+def _own_time(rows: Iterable[Row], taken: Dict[str, List[Tuple[datetime, datetime]]]) -> Spans:
+    """The moments each message answers for, so a visit belongs to one: the
+    client's latest whose window is open, outside what a témoin send already
+    counts for them (`taken`)."""
+    per: Dict[str, List[Row]] = defaultdict(list)
+    for r in rows:
+        per[r[0]].append(r)
+    out: Spans = {}
+    for cid, mine in per.items():
+        cuts = sorted(taken.get(cid) or [])
+        later: List[Tuple[datetime, datetime]] = []      # what the later ones cover, the earliest last
+        for _, at, _, end in sorted(mine, key=lambda r: r[1], reverse=True):
+            spans = _minus((at, end), reversed(later))
+            out[(cid, at)] = [x for sp in spans for x in _minus(sp, cuts)] if cuts else spans
+            while later and later[-1][0] <= end:         # merged: each is passed over once
+                end = max(end, later.pop()[1])
+            later.append((at, end))
+    return out
+
+
+def _small_part(tid: str, since: datetime, until: datetime, now: datetime, keep) -> Dict[str, Any]:
+    """The period's sends that held nobody, from the new rules' start: each
+    visit counted once, whatever period it is read in (the sends around the
+    period are read too)."""
+    start = max(since, W.rules_since())
+    fields = {"_id": 0, "id": 1, "tenant_id": 1, "recipient_ids": 1, "holdout_ids": 1, "sent_at": 1, "kind": 1,
+              "offer": 1, "event": 1, "defi": 1, "visible_until": 1}
+
+    def small(lo, hi):
+        return [c for c in _db.campaigns.find({"tenant_id": tid, "sent_at": {"$gte": lo, "$lt": hi},
+                                               "holdout_ids.0": {"$exists": False}}, fields) if small_send(c)]
+
+    # a day earlier too: a message of that same day may have begun before
+    mine = small(start - timedelta(days=1), until) if start < until else []
+    rows = [r for c in mine for r in _small_rows(c) if keep(r)]
+    part = measure(tid, [], now)
+    if any(start <= r[1] for r in rows):
+        hi = min(max(r[3] for r in rows), now)           # nothing after it can take one of their visits
+        if until < hi:
+            rows += [r for c in small(until, hi) for r in _small_rows(c) if keep(r)]
+        msgs = _one_a_day(rows)
+        counted = [r for r in msgs if start <= r[1] < until]
+        people = {r[0] for r in counted}
+        spans = _own_time((r for r in msgs if r[0] in people), _taken(tid, people, start, hi))
+        # wholly inside another's window: nothing to measure
+        counted = [r for r in counted if spans[(r[0], r[1])]]
+        snaps = {s["campaign_id"]: s for s in _db[HABITS].find(
+            {"tenant_id": tid, "campaign_id": {"$in": [c["id"] for c in mine]}}, {"_id": 0})}
+        whole: Dict[Tuple[str, datetime], Tuple[float, float]] = {}    # the send's chance, over how long
+        for c in mine:
+            at = _aware(c.get("sent_at"))
+            long = max(86400.0, (W.campaign_end(c) - at).total_seconds())   # habit_chance's window, a day at least
+            for k, p in _known(c, snaps.get(c["id"]) or snapshot(tid, c)).items():
+                whole[k] = (p, long)
+        known: Chances = {}
+        for cid, at, _, _ in counted:
+            if (cid, at) in whole:
+                p, long = whole[(cid, at)]
+                own = sum((b - a).total_seconds() for a, b in spans[(cid, at)])
+                known[(cid, at)] = 1 - (1 - p) ** (own / long)
+        part = measure(tid, counted, now, known, spans)
+    part["method"] = "attendus"
+    return part
+
+
+def _taken(tid: str, people: set, start: datetime, hi: datetime) -> Dict[str, List[Tuple[datetime, datetime]]]:
+    """The moments a send WITH a témoin already counts those clients' visits."""
+    rng = {"$gte": W.lookback(start), "$lt": hi}
+    out: Dict[str, List[Tuple[datetime, datetime]]] = defaultdict(list)
+    for c in _db.campaigns.find({"tenant_id": tid, "sent_at": rng, "holdout_ids.0": {"$exists": True}},
+                                {"_id": 0, "recipient_ids": 1, "sent_at": 1, "kind": 1, "offer": 1,
+                                 "event": 1, "defi": 1, "visible_until": 1}):
+        at, end = _aware(c["sent_at"]), W.campaign_end(c)
+        for cid in people.intersection(c.get("recipient_ids") or []):
+            out[cid].append((at, end))
+    for rows in _automation_rows({"tenant_id": tid, "sent_at": rng}).values():
+        for cid, at, held, end in rows:
+            if not held and cid in people:
+                out[cid].append((at, end))
+    return out
+
+
 def _why(c: Dict[str, Any]) -> str:
     """Why nobody was held back: too short, too small, or switched off."""
     d = W.campaign_days(c)
@@ -292,10 +410,11 @@ def _why(c: Dict[str, Any]) -> str:
 
 
 def measure(tid: str, rows: Iterable[Row], now: Optional[datetime] = None,
-            known: Optional[Chances] = None) -> Dict[str, Any]:
+            known: Optional[Chances] = None, spans: Optional[Spans] = None) -> Dict[str, Any]:
     """Both groups' return and spend in each message's own window — only the
     messages whose window is over — and the difference it made. Under
-    MIN_HOLD témoin clients: expected vs actual, still a number."""
+    MIN_HOLD témoin clients: expected vs actual, still a number. `spans`:
+    only the moments each message answers for (_own_time)."""
     now = now or _now()
     rows = list(rows)
     done = [r for r in rows if r[3] <= now]
@@ -312,7 +431,8 @@ def measure(tid: str, rows: Iterable[Row], now: Optional[datetime] = None,
             if t:
                 visits[v["customer_id"]].append((t, float(v.get("amount_paid") or 0)))
         for cid, at, held, end in done:
-            mine = [a for t, a in visits.get(cid, []) if at < t <= end]
+            own = spans[(cid, at)] if spans is not None else [(at, end)]
+            mine = [a for t, a in visits.get(cid, []) if any(x < t <= y for x, y in own)]
             s = g[held]
             s["n"] += 1
             s["came"] += bool(mine)
@@ -419,23 +539,7 @@ def period(tid: str, since: datetime, until: datetime, now: Optional[datetime] =
                                  "event": 1, "defi": 1, "visible_until": 1}):
         camp_rows += [r for r in _rows_campaign(c) if keep(r)]
     auto_rows = [r for rows in _automation_rows({"tenant_id": tid, "sent_at": rng}).values() for r in rows if keep(r)]
-    # the sends that held nobody (PR B): from the new rules' start only
-    small_rows: List[Row] = []
-    known: Chances = {}
-    start = max(since, W.rules_since())
-    small = [c for c in (_db.campaigns.find(
-        {"tenant_id": tid, "sent_at": {"$gte": start, "$lt": until}, "holdout_ids.0": {"$exists": False}},
-        {"_id": 0, "id": 1, "tenant_id": 1, "recipient_ids": 1, "holdout_ids": 1, "sent_at": 1, "kind": 1,
-         "offer": 1, "event": 1, "defi": 1, "visible_until": 1}) if start < until else []) if small_send(c)]
-    snaps = {s["campaign_id"]: s for s in _db[HABITS].find(
-        {"tenant_id": tid, "campaign_id": {"$in": [c["id"] for c in small]}}, {"_id": 0})} if small else {}
-    for c in small:
-        rows = [r for r in _small_rows(c) if keep(r)]
-        if rows:
-            small_rows += rows
-            known.update(_known(c, snaps.get(c["id"]) or snapshot(tid, c)))
-    part = measure(tid, small_rows, now, known)
-    part["method"] = "attendus"
+    part = _small_part(tid, since, until, now, keep)      # the sends that held nobody (PR B)
     out = _pool(measure(tid, camp_rows + auto_rows, now), part)
     out["by"] = {"campagnes": _pool(measure(tid, camp_rows, now), part),
                  "automatisations": measure(tid, auto_rows, now)}
