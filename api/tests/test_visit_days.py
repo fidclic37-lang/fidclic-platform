@@ -358,9 +358,11 @@ def main():
     w5, g5 = both(30, td=TD3)
     check("a shop with no visit: identical, zero", diff(w5, g5) is None and g5["revenue_total"] == 0)
     n3 = db.visit_days.count_documents({"tenant_id": "t3"})
+    summed, _real_build = [], VD._build
+    VD._build = lambda *a: (summed.append(a[1]), _real_build(*a))[1]
     DH.overview(request=Req(), days=30, token_data=TD3())
-    check(f"its empty days are written once, not summed on every read ({n3})",
-          n3 == db.visit_days.count_documents({"tenant_id": "t3"}) and n3 >= 29)
+    VD._build = _real_build
+    check(f"its empty days are neither written (2026-12-09: one write each) nor summed ({n3})", n3 == 0 and not summed, summed)
 
     # ── 8b. ties among products ───────────────────────────────────────────────
     print("Produits à égalité")
