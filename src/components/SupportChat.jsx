@@ -30,7 +30,8 @@ const Bubble = ({ role, text, link, onLink }) => {
             : 'bg-white text-[#0B1C3F] border border-[#E6EEFB] rounded-bl-md shadow-[0_10px_24px_-20px_rgba(11,28,63,.5)]',
         ].join(' ')}
       >
-        <p className="whitespace-pre-wrap">{text}</p>
+        {/* the merchant's own words, never re-translated (2026-12-09) */}
+        <p className={`whitespace-pre-wrap${mine ? ' notranslate' : ''}`} translate={mine ? 'no' : undefined}>{text}</p>
         {!mine && link && (
           <button
             type="button"

@@ -185,7 +185,9 @@ const AIAssistantPage = () => {
                     : 'bg-[#F5F4F1] text-[#171412] rounded-bl-none'
                 }`}
               >
-                <p className="text-sm leading-relaxed">{msg.content}</p>
+                {/* the merchant's own words, never re-translated (2026-12-09) */}
+                <p className={`text-sm leading-relaxed${msg.role === 'user' ? ' notranslate' : ''}`}
+                  translate={msg.role === 'user' ? 'no' : undefined}>{msg.content}</p>
               </div>
             </div>
           ))}

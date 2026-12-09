@@ -116,7 +116,16 @@ def _period(args: Dict[str, Any], now: datetime) -> Dict[str, Any]:
         return {"label": f"du {a.strftime('%d/%m/%Y')} au {b.strftime('%d/%m/%Y')}", "start": start, "end": end,
                 "prev_start": start - span - timedelta(seconds=1), "prev_end": start - timedelta(seconds=1)}
     per = K.period_of(str(args.get("periode") or "30 derniers jours"), now)
-    return {k: per[k] for k in ("label", "start", "end", "prev_start", "prev_end")}
+    out = {k: per[k] for k in ("label", "start", "end", "prev_start", "prev_end")}
+    # A period that stops at a Paris midnight (« le mois dernier », « hier »)
+    # ends the millisecond before it: its last day is its own, and a visit at
+    # 00:00 on the 1st belongs to the new month (it was counted twice, and
+    # « le mois dernier » read « du 1er novembre au 1er décembre » — 2026-12-09).
+    for k in ("end", "prev_end"):
+        local = out[k].astimezone(PARIS)
+        if (local.hour, local.minute, local.second, local.microsecond) == (0, 0, 0, 0):
+            out[k] = out[k] - timedelta(milliseconds=1)
+    return out
 
 
 def _year_before(per: Dict[str, Any]) -> Dict[str, Any]:
@@ -560,6 +569,40 @@ def t_recompenses(c: Ctx, args: Dict[str, Any]):
             {"label": f"Récompenses ({per['label']})", "to": "/dashboard/analytics"})
 
 
+IMPACT_RULE = (
+    "CA FidClic (« Impact FidClic ») = l'argent des visites qu'une fonction FidClic a ramenées, et seulement "
+    "celles-là : une visite dans la fenêtre d'un message reçu avant (campagne, géolocalisation, offre, "
+    "automatisation : les dates du message, sinon 21 jours) ; et toutes les visites d'un filleul (Parrainage). "
+    "Un simple scan ne compte jamais, ni les messages envoyés à cause d'une visite ou d'une inscription "
+    "(récompense débloquée, bienvenue, avis Google). « attendus de toute façon » = visites qui tombaient de "
+    "toute façon dans le rythme habituel du client : montrées à part, pas dans le CA FidClic. C'est un minimum : "
+    "FidClic ramène sûrement plus qu'il ne peut prouver. Les mêmes chiffres que la carte « CA FidClic » d'Analyses."
+)
+
+
+def t_impact_fidclic(c: Ctx, args: Dict[str, Any]):
+    from features import fidclic_impact as FI
+    from features import visit_days as VD
+    per = _period(args, c.now)
+    tot, prev = VD.span_many(c.tid, c.scope, [(per["start"], per["end"]), (per["prev_start"], per["prev_end"])], c.now)
+    imp, pimp = tot.impact(), prev.impact()
+    names = {k: label for k, label, _ in FI.SOURCES}
+    revenue = round(tot.revenue, 2)
+    rows = [{"source": names[k], "ca_eur": s["revenue"], "visites": s["visits"]}
+            for k, s in imp["sources"].items() if s["visits"] or s["revenue"]]
+    rows.sort(key=lambda r: r["ca_eur"], reverse=True)
+    delta = round((imp["revenue"] - pimp["revenue"]) / pimp["revenue"] * 100) if pimp["revenue"] else None
+    return ({"periode": per["label"], **_iso_range(per),
+             "ca_fidclic_eur": imp["revenue"], "visites_fidclic": imp["visits"], "par_source": rows,
+             "ca_total_eur": revenue, "visites_total": tot.n,
+             "part_du_ca_pct": round(imp["revenue"] / revenue * 100) if revenue else 0,
+             "attendus_de_toute_facon": {"ca_eur": imp["attendus"]["revenue"], "visites": imp["attendus"]["visits"]},
+             "periode_precedente": {**_iso_range({"start": per["prev_start"], "end": per["prev_end"]}),
+                                    "ca_fidclic_eur": pimp["revenue"], "visites_fidclic": pimp["visits"]},
+             "evolution_pct": delta, "regle": IMPACT_RULE},
+            {"label": f"Impact FidClic ({per['label']})", "to": "/dashboard/analytics"})
+
+
 def t_conversation(c: Ctx, args: Dict[str, Any]):
     words = _fold(args.get("mots"))[:80]
     if len(words) < 2:
@@ -636,6 +679,12 @@ TOOLS: Dict[str, Tool] = {
                             "les messages automatiques : statut, déclencheur, envois, ouverture, gain mesuré ; pas d'args"),
     "parrainage": Tool(t_parrainage, ("referral",), "Parrainage",
                        f"parrainages et meilleurs parrains ; {_P}"),
+    "impact_fidclic": Tool(t_impact_fidclic, ("analytics",), "Analyses",
+                           "l'Impact FidClic — aussi appelé « CA FidClic », « impact fidclic », « fidclic impact », "
+                           "« ce que FidClic m'a rapporté » : l'argent que FidClic a ramené sur une période, par source "
+                           "(Campagnes, Géolocalisation, Offres, Automatisations, Parrainage), sa part du CA, les "
+                           "« attendus de toute façon » à part, la période d'avant et la règle de calcul (« regle ») ; "
+                           f"à utiliser dès qu'on parle de cette statistique ; {_P}"),
     "recompenses": Tool(t_recompenses, ("analytics",), "Analyses",
                         f"récompenses utilisées, par récompense ; {_P}"),
     "aide": Tool(t_aide, ("ai",), "FidClic IA",
