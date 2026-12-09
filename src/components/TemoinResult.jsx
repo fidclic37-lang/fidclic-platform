@@ -22,7 +22,8 @@ export const hasResult = (t) => t?.extra_clients !== null && t?.extra_clients !=
 /** The headline: « +680 € grâce à FidClic », « +8 clients revenus grâce à FidClic »,
  * « ≈ » when it comes from habits, « ≈ 0 » when nothing showed. */
 export function upliftText(t) {
-  const about = t.method === 'attendus' ? '≈ ' : '';
+  // « ≈ » whenever habits made part of it (a send with no témoin: PR B)
+  const about = t.method === 'attendus' || t.method === 'mixte' ? '≈ ' : '';
   // from 100 € the € leads, whatever the clients (fewer came but spent more);
   // under it the clients — a shop that types no amounts (0 €) still shows them
   // (user, 2026-12-09); nothing either way: « ≈ 0 »
@@ -63,10 +64,15 @@ export function HowItWorks({ t }) {
             <p>Ici : ({eur(t.sent.per_client)} − {eur(t.temoin.per_client)}) par client × {nf(t.sent.n)} clients
               = <b>{eur(t.extra_revenue)}</b>, soit environ {nf(Math.max(0, t.extra_clients))} client{t.extra_clients > 1 ? 's' : ''} de plus.</p>
           )}
+          {hasResult(t) && t.method === 'mixte' && t.parts && (
+            <p>Ici : <b>{eur(t.parts.temoin?.extra_revenue)}</b> mesurés avec le groupe témoin, et ≈ <b>{eur(t.parts.attendus?.extra_revenue)}</b> estimés
+              d'après les habitudes pour les envois sans groupe témoin.</p>
+          )}
           {hasResult(t) && t.method === 'attendus' && t.sent?.n > 0 && (
             <p>Ici : {nf(t.sent.came)} clients revenus sur {nf(t.sent.n)}, leurs habitudes en annonçaient {String(t.expected_clients ?? 0).replace('.', ',')} :
               {' '}<b>{nf(t.extra_clients)} client{Math.abs(t.extra_clients) > 1 ? 's' : ''}</b> de plus, soit <b>{eur(t.extra_revenue)}</b>.</p>
           )}
+          <p>Groupe témoin désactivé dans les Paramètres : tout le monde reçoit le message, et le résultat vient de leurs habitudes (« ≈ »).</p>
           <p>Jamais de groupe témoin pour un anniversaire, une récompense, un message de bienvenue ou un message à un seul client.
             Réglage : Paramètres › Notifications.</p>
         </div>
@@ -75,18 +81,31 @@ export function HowItWorks({ t }) {
   );
 }
 
+/** Why a send held nobody back (PR B: features/temoin._why). */
+const WHY = {
+  small: 'envoi à moins de 200 clients',
+  short: 'campagne de moins de 7 jours',
+  off: 'groupe témoin désactivé dans les Paramètres',
+};
+
 export default function TemoinResult({ t, what = 'cet envoi' }) {
   if (!t) return null;
   const c = t.counts || { sent: t.sent?.n, temoin: t.temoin?.n };
   const ready = hasResult(t);
+  const none = !c.temoin && t.method === 'attendus';       // nobody held back: from habits alone
   return (
     <div className="rounded-2xl border border-[#E9E3FF] bg-[#F8F6FF] p-4" data-testid="temoin-result">
       <p className="flex items-center gap-2 text-[14.5px] font-bold text-[#0B1C3F]">
-        <FlaskConical size={18} className="text-[#7C3AED]" /> Groupe témoin
+        <FlaskConical size={18} className="text-[#7C3AED]" /> {none ? 'Résultat de la campagne' : 'Groupe témoin'}
       </p>
-      <p className="mt-1 text-[13px] text-[#475569]">
-        {nf(c.sent)} client{c.sent > 1 ? 's' : ''} ont reçu le message · {nf(c.temoin)} en groupe témoin
-        ({t.share || 15} %, tirés au hasard, sans message)
+      <p className="mt-1 text-[13px] text-[#475569]" data-testid="temoin-counts">
+        {none ? (
+          <>{nf(c.sent)} client{c.sent > 1 ? 's' : ''} ont reçu le message · pas de groupe témoin
+            {WHY[t.why] ? ` (${WHY[t.why]})` : ''} : estimé d'après leurs habitudes</>
+        ) : (
+          <>{nf(c.sent)} client{c.sent > 1 ? 's' : ''} ont reçu le message · {nf(c.temoin)} en groupe témoin
+            ({t.share || 15} %, tirés au hasard, sans message)</>
+        )}
       </p>
       {ready ? (
         <>
@@ -116,7 +135,7 @@ export default function TemoinResult({ t, what = 'cet envoi' }) {
       ) : (
         <p className="mt-2 text-[13px] text-[#475569]">
           Résultat {t.ready_on ? `le ${day(t.ready_on)}, à la fin de la campagne` : 'à la fin de chaque campagne'} : on comparera alors
-          les visites des deux groupes pour mesurer ce que {what} vous a vraiment rapporté.
+          {none ? ' les clients revenus à ceux que leurs habitudes annonçaient' : ' les visites des deux groupes'} pour mesurer ce que {what} vous a vraiment rapporté.
         </p>
       )}
       <HowItWorks t={t} />

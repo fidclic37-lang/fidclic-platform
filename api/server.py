@@ -8776,6 +8776,7 @@ def send_campaign_to_group(
     _res = _CPG._deliver(tid, _doc, targeted_customers)
     delivered = _res["delivered"]
     _CPG.finish(_camp_id, _res, now)          # cut by the time limit: « pending », the tick finishes it
+    _CPG._habit_snapshot(tid, _doc)          # nobody held: the habit, frozen at the send (PR B)
     campaign.delivered_count = delivered
 
     return {**campaign.model_dump(), "temoin": len(_held)}
@@ -12600,7 +12601,10 @@ def _dispatch_campaign_to_customers(tenant: dict, name: str, content: str, custo
         delivered_count=delivered,
         recipient_ids=[c["id"] for c in customer_list],
     )
-    db.campaigns.insert_one({**campaign.model_dump(), "holdout_ids": [c["id"] for c in held]})
+    _row = {**campaign.model_dump(), "holdout_ids": [c["id"] for c in held]}
+    db.campaigns.insert_one(dict(_row))
+    from features import campaigns_page as _CPG
+    _CPG._habit_snapshot(tid, _row)          # nobody held: the habit, frozen at the send (PR B)
     return campaign.model_dump()
 
 

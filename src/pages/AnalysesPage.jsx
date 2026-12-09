@@ -393,14 +393,19 @@ const UpliftPanel = ({ u }) => {
   return (
     <section id="temoin" data-testid="uplift-panel" className="mb-4 rounded-2xl border border-[#E9E3FF] bg-[#F8F6FF] p-5">
       <h3 className="flex items-center gap-2 text-[15px] font-bold text-[#0B1C3F]"><FlaskConical size={18} className="text-[#7C3AED]" /> Ce que FidClic vous rapporte vraiment</h3>
-      {!u.enabled && !measured ? (
-        <p className="mt-2 text-[13px] text-[#9A3412]">Pas mesuré : le groupe témoin est désactivé (Paramètres › Notifications). Le CA FidClic ci-dessus compte
-          aussi les clients qui seraient venus de toute façon.</p>
-      ) : measured ? (
+      {/* PR B (user, 2026-12-09): switched off, still a number — from habits (« ≈ ») */}
+      {!u.enabled && (
+        <p className="mt-1 text-[12.5px] text-[#9A3412]" data-testid="temoin-off-note">Groupe témoin désactivé (Paramètres › Notifications) :
+          les résultats sont estimés d'après les habitudes des clients (« ≈ »).</p>
+      )}
+      {measured ? (
         <>
           <div className="mt-2"><Uplift t={u} big /></div>
           <p className="mt-1 text-[12.5px] text-[#475569]">
-            {u.method === 'attendus'
+            {u.method === 'mixte' && u.parts
+              ? <>Sur la période : {eur(u.parts.temoin?.extra_revenue)} mesurés avec le groupe témoin, et ≈ {eur(u.parts.attendus?.extra_revenue)} estimés
+                d'après les habitudes pour les envois sans groupe témoin (moins de 200 clients ou moins de 7 jours).</>
+              : u.method === 'attendus'
               ? <>Sur la période : {nf(u.sent.came)} des {nf(u.sent.n)} clients messagés sont revenus, leurs habitudes en annonçaient {String(u.expected_clients ?? 0).replace('.', ',')}.</>
               : <>Sur la période : {pctFr(u.sent.rate)} des {nf(u.sent.n)} clients messagés sont revenus, contre {pctFr(u.temoin.rate)} des {nf(u.temoin.n)} clients
                 du groupe témoin ({u.share} % tirés au hasard, sans message).</>}
@@ -413,7 +418,9 @@ const UpliftPanel = ({ u }) => {
                 <div key={k} className="rounded-xl bg-white p-3 text-[12.5px]">
                   <p className="font-semibold text-[#334155]">{l}</p>
                   <Uplift t={b} />
-                  <p className="text-[#64748B]">{b.method === 'attendus'
+                  <p className="text-[#64748B]">{b.method === 'mixte' && b.parts
+                    ? `${eur(b.parts.temoin?.extra_revenue)} mesurés · ≈ ${eur(b.parts.attendus?.extra_revenue)} estimés`
+                    : b.method === 'attendus'
                     ? `${nf(b.sent.came)} revenus, ${String(b.expected_clients ?? 0).replace('.', ',')} attendus d'après leurs habitudes`
                     : `${pctFr(b.sent.rate)} revenus avec le message · ${pctFr(b.temoin.rate)} sans`}</p>
                 </div>

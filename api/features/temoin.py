@@ -31,6 +31,14 @@ they cancel out.
                  their own habit said would come in that window
                  (campaign_learning.habit_chance). Less exact than a témoin,
                  never « pas encore assez de données ».
+    No témoin    (PR B, user 2026-12-09) a group campaign that held nobody —
+    at all       under 200 clients, under 7 days, or the témoin switched off —
+                 gets expected vs actual too. Each client's habit is
+                 snapshotted ONCE at the send (`campaign_habits`, from what
+                 was known before it), so the figure never moves after. Only
+                 sends from the new rules' start (measure_window.rules_since):
+                 older ones stay as they were. Pooled with the témoin sends on
+                 Analyses › Impact FidClic (« mixte », both parts shown).
     Headline     under HEADLINE_EUROS (100 €) the clients come first, the €
                  stays behind « Comment c'est calculé ? » (user, 2026-12-09).
     Owner        ON by default, switchable in Paramètres (« pas mesuré » then);
@@ -68,6 +76,8 @@ AUTOMATION_SCENARIOS = {"inactive", "geo"}          # the relance automations
 SINGLE_TEMPLATES = {"client", "brain"}              # « Contacter » one client
 READERS = ["business_owner", "administrateur", "manager"]
 
+HABITS = "campaign_habits"       # each no-témoin send's habit, snapshotted at the send
+
 router = APIRouter(tags=["temoin"])
 _db = None
 
@@ -76,6 +86,10 @@ def init(db):
     global _db
     _db = db
     W.init(db)
+    try:
+        db[HABITS].create_index("campaign_id", unique=True)
+    except Exception:
+        pass
 
 
 def _aware(v: Any) -> Optional[datetime]:
@@ -192,12 +206,24 @@ def headline(extra_revenue: Optional[float]) -> str:
     return "euros" if extra_revenue is not None and extra_revenue >= HEADLINE_EUROS else "clients"
 
 
-def _expected(tid: str, rows: List[Row]) -> float:
+Chances = Dict[Tuple[str, datetime], float]      # (client, sent at) → their habit's chance
+
+
+def _expected(tid: str, rows: List[Row], known: Optional[Chances] = None) -> float:
     """How many of these messaged clients their own habit said would come in
-    their message's window anyway (campaign_learning's habit, same window)."""
+    their message's window anyway — from the send's snapshot when there is
+    one (`known`), else read now."""
+    known = known or {}
+    rest = [r for r in rows if (r[0], r[1]) not in known]
+    return sum(known[(r[0], r[1])] for r in rows if (r[0], r[1]) in known) + sum(_chances(tid, rest))
+
+
+def _chances(tid: str, rows: List[Row]) -> List[float]:
+    """Each row's chance the client comes in its window anyway, from their
+    visits before the send (campaign_learning's habit, same window)."""
     from features import campaign_learning as CL
     if not rows:
-        return 0.0
+        return []
     ids = list({r[0] for r in rows})
     first = {p["id"]: _aware(p.get("created_at"))
              for p in _db.customers.find({"tenant_id": tid, "id": {"$in": ids}}, {"_id": 0, "id": 1, "created_at": 1})}
@@ -209,14 +235,64 @@ def _expected(tid: str, rows: List[Row]) -> float:
         t = _aware(v.get("visit_time"))
         if t:
             seen[v["customer_id"]].append(t)
-    total = 0.0
+    out = []
     for cid, at, _, end in rows:
         prior = sum(1 for t in seen.get(cid, []) if at - timedelta(days=CL.HABIT_DAYS) <= t < at)
-        total += CL.habit_chance(first.get(cid), prior, at, (end - at).total_seconds() / 86400)
-    return total
+        out.append(CL.habit_chance(first.get(cid), prior, at, (end - at).total_seconds() / 86400))
+    return out
 
 
-def measure(tid: str, rows: Iterable[Row], now: Optional[datetime] = None) -> Dict[str, Any]:
+# ---------------------------------------------------------------------------
+# A send with no témoin (PR B)
+# ---------------------------------------------------------------------------
+def small_send(c: Dict[str, Any]) -> bool:
+    """A group campaign (2+ clients) sent with nobody held back, from the new
+    rules' start — the ones measured by expected vs actual alone."""
+    at = _aware((c or {}).get("sent_at"))
+    return bool(at and not c.get("holdout_ids") and len(c.get("recipient_ids") or []) >= 2
+                and at >= W.rules_since())
+
+
+def _small_rows(c: Dict[str, Any]) -> List[Row]:
+    at = _aware(c.get("sent_at"))
+    end = W.campaign_end(c)
+    return [(i, at, False, end) for i in c.get("recipient_ids") or []]
+
+
+def snapshot(tid: str, c: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """This send's habit, written once (at the send, or the first time it is
+    read) from the visits before it — never rewritten."""
+    if not c or not c.get("id") or c.get("tenant_id") not in (None, tid) or not small_send(c):
+        return None
+    q = {"tenant_id": tid, "campaign_id": c["id"]}
+    have = _db[HABITS].find_one(q, {"_id": 0})
+    if have:
+        return have
+    rows = _small_rows(c)
+    p = [[r[0], round(x, 6)] for r, x in zip(rows, _chances(tid, rows))]
+    doc = {**q, "sent_at": rows[0][1], "n": len(p), "expected": sum(x for _, x in p), "p": p, "taken_at": _now()}
+    try:
+        _db[HABITS].update_one(q, {"$setOnInsert": doc}, upsert=True)
+    except Exception:
+        pass                                     # two first reads at once: either row is right
+    return _db[HABITS].find_one(q, {"_id": 0}) or doc
+
+
+def _known(c: Dict[str, Any], snap: Optional[Dict[str, Any]]) -> Chances:
+    at = _aware(c.get("sent_at"))
+    return {(cid, at): float(x) for cid, x in (snap or {}).get("p") or []}
+
+
+def _why(c: Dict[str, Any]) -> str:
+    """Why nobody was held back: too short, too small, or switched off."""
+    d = W.campaign_days(c)
+    if (NO_DURATION_DAYS if d is None else d) < MIN_WINDOW_DAYS:
+        return "short"
+    return "small" if not hold_count(len(c.get("recipient_ids") or []), d) else "off"
+
+
+def measure(tid: str, rows: Iterable[Row], now: Optional[datetime] = None,
+            known: Optional[Chances] = None) -> Dict[str, Any]:
     """Both groups' return and spend in each message's own window — only the
     messages whose window is over — and the difference it made. Under
     MIN_HOLD témoin clients: expected vs actual, still a number."""
@@ -244,7 +320,7 @@ def measure(tid: str, rows: Iterable[Row], now: Optional[datetime] = None) -> Di
     out = _figures(g[False], g[True], pending)
     if not out["enough"] and g[False]["n"]:
         sent = g[False]
-        exp = _expected(tid, [r for r in done if not r[2]])
+        exp = _expected(tid, [r for r in done if not r[2]], known)
         more = sent["came"] - exp
         per_visitor = sent["revenue"] / sent["came"] if sent["came"] else 0.0
         out.update(method="attendus", expected_clients=round(exp, 1), extra_clients=round(more),
@@ -269,14 +345,55 @@ def _figures(sent: Dict[str, Any], hold: Dict[str, Any], pending: int = 0) -> Di
 
 
 def campaign_block(tid: str, c: Dict[str, Any], now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
-    """The campaign detail's « Groupe témoin »: counts, never names."""
+    """The campaign detail's « Groupe témoin » — or, for a send that held
+    nobody, its expected vs actual: counts, never names."""
     if not c.get("holdout_ids"):
-        return None
+        return _small_block(tid, c, now) if small_send(c) else None
     out = measure(tid, _rows_campaign(c), now)
     end = W.campaign_end(c)
     out["counts"] = {"sent": len(c.get("recipient_ids") or []), "temoin": len(c["holdout_ids"])}
     out["window_days"] = W.campaign_days(c)
     out["ready_on"] = end.isoformat() if end else None
+    return out
+
+
+def _small_block(tid: str, c: Dict[str, Any], now: Optional[datetime]) -> Dict[str, Any]:
+    out = measure(tid, _small_rows(c), now, _known(c, snapshot(tid, c)))
+    end = W.campaign_end(c)
+    out.update(method="attendus", why=_why(c), window_days=W.campaign_days(c),
+               ready_on=end.isoformat() if end else None,
+               counts={"sent": len(c.get("recipient_ids") or []), "temoin": 0})
+    return out
+
+
+def _empty(m: Dict[str, Any]) -> bool:
+    return not m["sent"]["n"] and not m["temoin"]["n"] and not m["pending"]
+
+
+def _pool(a: Dict[str, Any], b: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The témoin sends' figure (a) with the no-témoin sends' (b): one total,
+    « mixte » when a témoin measured part of it, both parts kept."""
+    if b is None or _empty(b):
+        return dict(a)                           # copies: one part may sit in two totals (by)
+    if _empty(a):
+        return dict(b)
+    has_a, has_b = a.get("extra_clients") is not None, b.get("extra_clients") is not None
+    out = dict(a if has_a or not has_b else b)
+    out["pending"] = a["pending"] + b["pending"]
+    out["parts"] = {"temoin": a, "attendus": b}
+    if not (has_a and has_b):
+        return out
+    n, came = a["sent"]["n"] + b["sent"]["n"], a["sent"]["came"] + b["sent"]["came"]
+    revenue = round(a["sent"]["revenue"] + b["sent"]["revenue"], 2)
+    extra = round((a.get("extra_revenue") or 0) + (b.get("extra_revenue") or 0), 2)
+    clients = (a.get("extra_clients") or 0) + (b.get("extra_clients") or 0)
+    out.update(method="mixte" if a.get("method") == "temoin" else "attendus",
+               sent={"n": n, "came": came, "rate": round(100 * came / n, 1) if n else None,
+                     "revenue": revenue, "per_client": round(revenue / n, 2) if n else None},
+               extra_revenue=extra, extra_clients=clients, headline=headline(extra),
+               points=round(100 * clients / n, 1) if n else None,
+               expected_clients=round((b.get("expected_clients") or 0)
+                                      + (a.get("expected_clients") or 0 if a.get("method") == "attendus" else 0), 1))
     return out
 
 
@@ -302,8 +419,26 @@ def period(tid: str, since: datetime, until: datetime, now: Optional[datetime] =
                                  "event": 1, "defi": 1, "visible_until": 1}):
         camp_rows += [r for r in _rows_campaign(c) if keep(r)]
     auto_rows = [r for rows in _automation_rows({"tenant_id": tid, "sent_at": rng}).values() for r in rows if keep(r)]
-    out = measure(tid, camp_rows + auto_rows, now)
-    out["by"] = {"campagnes": measure(tid, camp_rows, now), "automatisations": measure(tid, auto_rows, now)}
+    # the sends that held nobody (PR B): from the new rules' start only
+    small_rows: List[Row] = []
+    known: Chances = {}
+    start = max(since, W.rules_since())
+    small = [c for c in (_db.campaigns.find(
+        {"tenant_id": tid, "sent_at": {"$gte": start, "$lt": until}, "holdout_ids.0": {"$exists": False}},
+        {"_id": 0, "id": 1, "tenant_id": 1, "recipient_ids": 1, "holdout_ids": 1, "sent_at": 1, "kind": 1,
+         "offer": 1, "event": 1, "defi": 1, "visible_until": 1}) if start < until else []) if small_send(c)]
+    snaps = {s["campaign_id"]: s for s in _db[HABITS].find(
+        {"tenant_id": tid, "campaign_id": {"$in": [c["id"] for c in small]}}, {"_id": 0})} if small else {}
+    for c in small:
+        rows = [r for r in _small_rows(c) if keep(r)]
+        if rows:
+            small_rows += rows
+            known.update(_known(c, snaps.get(c["id"]) or snapshot(tid, c)))
+    part = measure(tid, small_rows, now, known)
+    part["method"] = "attendus"
+    out = _pool(measure(tid, camp_rows + auto_rows, now), part)
+    out["by"] = {"campagnes": _pool(measure(tid, camp_rows, now), part),
+                 "automatisations": measure(tid, auto_rows, now)}
     out["enabled"] = enabled(tid)
     return out
 

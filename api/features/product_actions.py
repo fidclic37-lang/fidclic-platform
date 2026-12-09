@@ -146,8 +146,9 @@ def tests(tid: str, refs: Iterable[str], now: Optional[datetime] = None) -> Dict
     keys = [p + r for r in refs for p in (OS_PREFIX, NEW_PREFIX)]
     out: Dict[str, Dict[str, Any]] = {}
     for c in _db.campaigns.find({"tenant_id": tid, "template": {"$in": keys}, "sent_at": {"$ne": None}},
-                                {"_id": 0, "id": 1, "template": 1, "sent_at": 1, "recipient_ids": 1,
-                                 "holdout_ids": 1}).sort("sent_at", -1):
+                                {"_id": 0, "id": 1, "tenant_id": 1, "template": 1, "sent_at": 1, "recipient_ids": 1,
+                                 "holdout_ids": 1, "kind": 1, "offer": 1, "event": 1, "defi": 1,
+                                 "visible_until": 1}).sort("sent_at", -1):
         r = c["template"].rsplit(":", 1)[-1]
         if r in out:
             continue
@@ -155,11 +156,16 @@ def tests(tid: str, refs: Iterable[str], now: Optional[datetime] = None) -> Dict
         if not b:
             continue
         ready = not b["pending"]
+        # no témoin at all (PR B): from their habits, « ≈ » — a send with a few
+        # témoin clients keeps its « vs X % témoin (peu de clients) »
+        habit = b.get("method") == "attendus" and not (b.get("counts") or {}).get("temoin")
+        n = b["sent"]["n"] or 0
         out[r] = {"campaign": c.get("id"), "kind": "one_shot" if c["template"].startswith(OS_PREFIX) else "new",
-                  "ready": ready, "ready_on": b["ready_on"], "enough": b["enough"],
+                  "ready": ready, "ready_on": b["ready_on"], "enough": b["enough"], "method": b.get("method"),
                   "rate": b["sent"]["rate"] if ready else None,
-                  "temoin_rate": b["temoin"]["rate"] if ready else None,
-                  "extra_revenue": b["extra_revenue"] if ready and b["enough"] else None}
+                  "temoin_rate": b["temoin"]["rate"] if ready and not habit else None,
+                  "expected_rate": round(100 * (b.get("expected_clients") or 0) / n, 1) if ready and habit and n else None,
+                  "extra_revenue": b["extra_revenue"] if ready and (b["enough"] or habit) else None}
     return out
 
 

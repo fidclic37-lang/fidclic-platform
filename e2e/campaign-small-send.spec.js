@@ -1,0 +1,70 @@
+// PR B (user, 2026-12-09): a send with no groupe témoin still gets its result —
+// expected vs actual, from the clients' habits snapshotted at the send. The
+// campaign detail says why nobody was held back and when the result comes.
+// Runs against the local server only (scripts/dev_local.py — demo data in
+// memory; the clients and the campaign are made here).
+import { test, expect } from '@playwright/test';
+
+const OWNER = { email: 'demo.owner@fidelitour.com', password: 'Owner!Demo2026' };   // local seed only
+
+test.use({ viewport: { width: 1536, height: 960 } });
+
+test('a small send: « Résultat de la campagne », from habits, no témoin', async ({ page, request }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const login = await (await request.post('/api/auth/login', { data: OWNER })).json();
+  const H = { Authorization: `Bearer ${login.access_token}` };
+  const br = await (await request.get('/api/owner/branches', { headers: H })).json();
+  const store = ((br && br.branches) || br || []).find((b) => b.status !== 'closed')?.id || '';
+  const SH = { ...H, ...(store ? { 'X-FidClic-Store': store } : {}) };
+  const pub = await (await request.get('/api/join/cafe-lumiere/page')).json();
+  const slug = (pub.stores || []).find((x) => x.id === store)?.slug;
+  const tag = Date.now() % 100000;
+  const ids = [];
+  for (const k of [1, 2]) {
+    const name = `Petit ${tag} ${k}`;
+    await request.post('/api/join/cafe-lumiere', { data: {
+      name, phone: `06${String(Date.now() + k).slice(-8)}`, postal_code: '37000', birthday: '03/04/1990',
+      consent: true, ...(slug ? { store: slug } : {}) } });
+    const rows = (await (await request.get(`/api/owner/clients/list?per_page=20&search=${encodeURIComponent(name)}`,
+      { headers: SH })).json()).rows || [];
+    ids.push(rows.find((c) => c.name === name)?.id);
+  }
+  expect(ids.every(Boolean), JSON.stringify(ids)).toBeTruthy();
+  const title = `Petit envoi ${tag}`;
+  const sent = await request.post('/api/owner/campaigns/compose', { headers: SH,
+    data: { title, message: 'Bonjour {prénom} !', customer_ids: ids } });
+  expect(sent.ok(), await sent.text()).toBeTruthy();
+  expect((await sent.json()).temoin).toBe(0);
+
+  const d = await (await request.get(`/api/owner/campaigns/${(await sent.json()).id}/detail`, { headers: SH })).json();
+  const t = d.stats.temoin;
+  expect(t && t.method).toBe('attendus');
+  expect(t.why).toBe('small');
+  expect(t.counts).toEqual({ sent: 2, temoin: 0 });
+  expect(t.pending).toBe(2);
+  expect(JSON.stringify(t)).not.toContain(ids[0]);                  // counts, never who
+
+  await page.goto('/login');
+  await page.evaluate(([tok, s]) => {
+    localStorage.setItem('fidelitour_access_token', tok);
+    if (s) localStorage.setItem('ft_selected_branch_v1', s);
+    try { sessionStorage.removeItem('ft_pick_store'); } catch (_e) { /* ignore */ }
+  }, [login.access_token, store]);
+  await page.goto('/dashboard/campaigns');
+  await page.getByText(title).first().click();
+  const box = page.getByRole('dialog', { name: `Campagne ${title}` });
+  await expect(box).toBeVisible({ timeout: 15_000 });
+  const res = box.getByTestId('temoin-result');
+  await expect(res).toContainText('Résultat de la campagne');
+  await expect(res.getByTestId('temoin-counts')).toContainText('2 clients ont reçu le message · pas de groupe témoin (envoi à moins de 200 clients)');
+  await expect(res).toContainText('les clients revenus à ceux que leurs habitudes annonçaient');
+  await expect(res).not.toContainText('pas encore assez');
+  await page.screenshot({ path: 'test-results/campaign-small-send.png' });
+
+  await page.goto('/dashboard/analytics');
+  const panel = page.getByTestId('uplift-panel');
+  await expect(panel).toBeVisible({ timeout: 20_000 });
+  await expect(panel).not.toContainText('Pas mesuré');
+  expect(errors).toEqual([]);
+});
