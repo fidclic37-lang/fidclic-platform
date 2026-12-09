@@ -212,7 +212,9 @@ with mongomock.patch(servers=(("localhost", 27017),)):
                                ("104 semaines", "les 104 dernières semaines", 728),
                                ("0 jours", "le dernier jour", 1)):
         per = K.period_of(words, now)
-        got = (per["label"], round((per["end"] - per["start"]).total_seconds() / 86400))
+        # Paris days, today the last one — the days Analyses reads (2026-12-09)
+        days_read = (per["end"].astimezone(K.PARIS).date() - per["start"].astimezone(K.PARIS).date()).days + 1
+        got = (per["label"], days_read)
         check(f"« {words} » → {label}, {days} days read", got == (label, days), got)
 
     # ------------------------------------------------------------------ month edges (Paris, DST)

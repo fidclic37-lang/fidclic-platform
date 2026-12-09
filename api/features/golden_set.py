@@ -638,8 +638,15 @@ def _window(args: Dict[str, Any]) -> Tuple[datetime, datetime, datetime, datetim
         a, b = date.fromisoformat(args["du"]), date.fromisoformat(args["au"])
         s = datetime(a.year, a.month, a.day, tzinfo=PARIS)
         e = datetime(b.year, b.month, b.day, 23, 59, 59, tzinfo=PARIS)
-        span = e.astimezone(UTC) - s.astimezone(UTC)
-        return s, e, s.astimezone(UTC) - span - timedelta(seconds=1), s.astimezone(UTC) - timedelta(seconds=1)
+        # against the same days one month earlier, as Analyses (2026-12-09)
+        def back(d):
+            y, m = (d.year, d.month - 1) if d.month > 1 else (d.year - 1, 12)
+            last = (date(d.year, d.month, 1) - timedelta(days=1)).day
+            whole = (d + timedelta(days=1)).day == 1
+            return date(y, m, last if whole else min(d.day, last))
+        pa, pb = back(a), back(b)
+        return (s, e, datetime(pa.year, pa.month, pa.day, tzinfo=PARIS),
+                datetime(pb.year, pb.month, pb.day, 23, 59, 59, 999999, tzinfo=PARIS))
     p = fold(args.get("periode"))
     monday = mid - timedelta(days=now.weekday())
     first = mid.replace(day=1)
@@ -659,8 +666,19 @@ def _window(args: Dict[str, Any]) -> Tuple[datetime, datetime, datetime, datetim
         before = (prev_first - timedelta(days=1)).replace(day=1)
         return prev_first, first, before, prev_first
     days = int(re.match(r"les (\d+)", p).group(1))
-    s = now - timedelta(days=days)
-    return s, now, s - (now - s), s
+    # Paris days, today the last one, as Analyses counts them (2026-12-09)
+    s = mid - timedelta(days=days - 1)
+    s_utc, pe = s.astimezone(UTC), s.astimezone(UTC) - timedelta(microseconds=1)
+    return s, now, pe - (now.astimezone(UTC) - s_utc), pe
+
+
+def _before(visits, args: Dict[str, Any]):
+    """The period before, whole: a period holding today stops at its own hour
+    for the evolution only (copilot.period_of `prev_whole_end`)."""
+    _s, _e, ps, pe = _window(args)
+    if fold(args.get("periode")) in ("aujourd'hui", "cette semaine", "ce mois"):
+        pe = pe.astimezone(PARIS).replace(hour=23, minute=59, second=59, microsecond=999999)
+    return _figs(_between(visits, ps, pe))
 
 
 def _between(rows, s, e, key="visit_time"):
@@ -693,11 +711,12 @@ def _oracle_tool(account: str, name: str, args: Dict[str, Any]) -> Optional[Dict
     if name == "chiffres":
         s, e, ps, pe = _window(args)
         a, b = _figs(_between(visits, s, e)), _figs(_between(visits, ps, pe))
+        whole = _before(visits, args)
         new = [c for c in _db.customers.find({"tenant_id": tid}, {"_id": 0, "created_at": 1})
                if s.astimezone(UTC) <= _aware(c["created_at"]) <= e.astimezone(UTC)]
         return {**a, "nouveaux_clients": len(new), "evolution_visites_pct": _pct(a["visites"], b["visites"]),
                 "evolution_ca_pct": _pct(a["chiffre_affaires_eur"], b["chiffre_affaires_eur"]),
-                "periode_precedente": {"visites": b["visites"], "chiffre_affaires_eur": b["chiffre_affaires_eur"]}}
+                "periode_precedente": {"visites": whole["visites"], "chiffre_affaires_eur": whole["chiffre_affaires_eur"]}}
     if name == "etablissements":
         s, e, _ps, _pe = _window(args)
         t = _db.tenants.find_one({"id": tid}) or {}
