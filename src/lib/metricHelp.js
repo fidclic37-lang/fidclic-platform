@@ -22,7 +22,7 @@ const H = {
   fidclic: {
     t: 'CA FidClic',
     what: "La part de votre chiffre d'affaires que FidClic a fait revenir.",
-    how: "Les visites dans les 15 jours qui suivent une campagne, une notification de géolocalisation, une offre ou une automatisation, plus toutes les visites des clients venus par parrainage. Un simple passage en caisse n'est pas compté.",
+    how: "Les visites pendant une campagne (jusqu'à sa date de fin, 21 jours sans date) ou après une notification de géolocalisation, une offre ou une automatisation, plus toutes les visites des clients venus par parrainage. Un simple passage en caisse n'est pas compté.",
     why: "Il mesure ce que FidClic vous rapporte vraiment, au-delà des clients qui seraient venus de toute façon.",
   },
   referral: {
@@ -52,7 +52,7 @@ const H = {
   impact: {
     t: 'Impact FidClic',
     what: "Le chiffre d'affaires des clients revenus grâce à FidClic, et sa part dans votre chiffre d'affaires.",
-    how: "Mêmes règles que le CA FidClic : une visite compte si elle suit, dans les 15 jours, un message de FidClic (campagne, géolocalisation, offre, automatisation), ou si le client est venu par parrainage. Chaque visite n'est attribuée qu'à une seule source : la plus récente.",
+    how: "Mêmes règles que le CA FidClic : une visite compte si elle suit un message de FidClic (campagne, géolocalisation, offre, automatisation) pendant sa durée — jusqu'à sa date de fin, 21 jours sans date — ou si le client est venu par parrainage. Chaque visite n'est attribuée qu'à une seule source : la plus récente.",
     why: "Il montre quels outils de FidClic vous rapportent le plus, pour y mettre votre énergie.",
   },
   goal: {
@@ -72,7 +72,7 @@ const H = {
   campaign_visits: {
     t: 'Visites avec campagnes',
     what: "Les visites qui suivent une campagne ou une automatisation.",
-    how: "Une visite compte si elle a lieu dans les 15 jours qui suivent une campagne ou une automatisation reçue par ce client.",
+    how: "Une visite compte si elle a lieu pendant une campagne ou une automatisation reçue par ce client (jusqu'à sa date de fin, 21 jours sans date).",
     why: "Il montre si vos messages font vraiment venir des clients en boutique.",
   },
   avg_visits: {
@@ -186,19 +186,19 @@ const H = {
   sales: {
     t: 'Ventes attribuées',
     what: "Les passages en caisse des clients après une campagne.",
-    how: "Chaque passage d'un destinataire dans les 15 jours suivant l'envoi compte une fois, pour la campagne la plus récente reçue avant lui — même un passage à 0 €.",
+    how: "Chaque passage d'un destinataire pendant la campagne (jusqu'à sa date de fin, 21 jours sans date) compte une fois, pour la campagne la plus récente reçue avant lui — même un passage à 0 €.",
     why: "C'est le résultat concret de vos campagnes : des clients en boutique.",
   },
   campaign_revenue: {
     t: 'CA généré',
     what: "Ce qu'ont dépensé les clients après avoir reçu une campagne.",
-    how: "La dépense des destinataires dans les 15 jours suivant l'envoi. Une visite compte une seule fois, pour la campagne la plus récente reçue avant elle — le même calcul sur Campagnes et Analyses. C'est une association, pas une preuve : certains seraient venus quand même (voir « Effet »).",
+    how: "La dépense des destinataires pendant la campagne (jusqu'à sa date de fin, 21 jours sans date). Une visite compte une seule fois, pour la campagne la plus récente reçue avant elle — le même calcul sur Campagnes et Analyses. C'est une association, pas une preuve : certains seraient venus quand même (voir « Effet »).",
     why: "Il donne l'ordre de grandeur de ce que vos campagnes accompagnent.",
   },
   effect: {
     t: 'Effet de la campagne',
     what: "Les clients venus EN PLUS grâce au message.",
-    how: "Les clients revenus dans les 15 jours, moins ceux qui seraient venus de toute façon d'après leurs habitudes des 6 derniers mois. Le résultat se lit 15 jours après l'envoi.",
+    how: "Les clients revenus pendant la campagne (jusqu'à sa date de fin, 21 jours sans date), moins ceux qui seraient venus de toute façon d'après leurs habitudes des 6 derniers mois. Le résultat se lit à la fin de la campagne.",
     why: "C'est la vraie mesure d'une campagne : un message aux habitués « marche » toujours, l'effet dit s'il a changé quelque chose.",
   },
   campaign_perf: {
@@ -207,7 +207,7 @@ const H = {
     how: "• Campagnes envoyées : les campagnes parties sur la période.\n"
       + "• Clients touchés : le nombre de destinataires de ces campagnes.\n"
       + "• Clics : le client a appuyé sur le lien ou sur « Voir l'offre » de la campagne. Ouvrir sa carte ou lire la notification n'est PAS un clic — c'est une ouverture (taux d'ouverture, dans le détail d'une campagne).\n"
-      + "• Ventes attribuées : un passage en caisse dans les 15 jours après avoir reçu la campagne, même sans clic — c'est pourquoi on peut avoir 0 clic et des ventes : le client a lu le message puis est venu. Chaque passage compte pour une seule campagne, la plus récente.",
+      + "• Ventes attribuées : un passage en caisse pendant la campagne (jusqu'à sa date de fin, 21 jours sans date), même sans clic — c'est pourquoi on peut avoir 0 clic et des ventes : le client a lu le message puis est venu. Chaque passage compte pour une seule campagne, la plus récente.",
     why: "Cliquez sur une case pour voir les campagnes, les clients, les clics ou les ventes qu'elle compte ; cliquez sur une campagne pour son détail.",
   },
   recommendations: {
@@ -219,13 +219,13 @@ const H = {
   report_back: {
     t: 'Clients revenus',
     what: "Les clients touchés par une campagne du mois qui sont revenus en boutique.",
-    how: "Les destinataires passés en caisse dans les 15 jours après la campagne — seulement pour les campagnes dont les 15 jours sont écoulés.",
+    how: "Les destinataires passés en caisse pendant la campagne (jusqu'à sa date de fin, 21 jours sans date) — seulement pour les campagnes terminées.",
     why: "C'est le résultat brut ; « venus en plus » dit combien sont venus grâce au message.",
   },
   report_revenue: {
     t: 'CA des clients revenus',
     what: "Ce qu'ont dépensé les clients revenus après une campagne du mois.",
-    how: "Leurs passages en caisse dans les 15 jours suivant la campagne.",
+    how: "Leurs passages en caisse pendant la campagne (jusqu'à sa date de fin, 21 jours sans date).",
     why: "L'ordre de grandeur de ce que vos campagnes accompagnent ; le CA FidClic dit ce qu'elles ont fait revenir.",
   },
   learning: {

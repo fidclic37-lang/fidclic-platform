@@ -27,7 +27,7 @@ WHEN A DAY IS SUMMED AGAIN (user: « usi din ka register turant sudhre »)
         visits                  the day of the visit, before and after the
                                 change — and the later days of the same
                                 clients, whose « attendus » read their history
-        push_notifications,     the 15 days a message can credit
+        push_notifications,     the window a message can credit (up to 90 days)
         push_wallet_log,
         campaigns
         referral_redemptions    every day the filleul came
@@ -54,18 +54,22 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from features import period as P
 
+from services import measure_window as _MW
+
 _db = None
 ENABLED = True                 # False: every figure from the visits (the tests' reference)
-SCHEMA = 3                     # a row summed by another layout is summed again (2: iv, iq; 3: each
-                               # message in its own box, reactions not counted — 2026-11-10)
+SCHEMA = 4                     # a row summed by another layout is summed again (2: iv, iq; 3: each
+                               # message in its own box, reactions not counted — 2026-11-10; 4: each
+                               # message over its own window, not 15 days — 2026-12-09)
 MICRO = 1_000_000
 NONE = "~none"                 # the establishment of a visit with no branch_id
 COLL, STAMPS = "visit_days", "visit_days_stamps"
 BV_TTL_S = 600
-WINDOW = timedelta(days=15)    # features/fidclic_impact.WINDOW_DAYS
+WINDOW = timedelta(days=_MW.MAX_DAYS)   # the longest a message is measured (services/measure_window)
 VISIT_FIELDS = {"tenant_id", "customer_id", "amount_paid", "visit_time", "items", "branch_id"}
 MSG_FIELDS = {"tenant_id", "customer_id", "type", "sent_at", "campaign_id", "temoin"}
-CAMPAIGN_FIELDS = {"tenant_id", "id", "sent_at", "recipient_ids", "holdout_ids"}
+CAMPAIGN_FIELDS = {"tenant_id", "id", "sent_at", "recipient_ids", "holdout_ids",
+                   "kind", "offer", "event", "defi", "visible_until"}   # its window (measure_window)
 REFERRAL_FIELDS = {"tenant_id", "referee_customer_id"}
 _bv_cache: Dict[str, Tuple[float, str]] = {}
 

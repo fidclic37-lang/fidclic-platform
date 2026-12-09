@@ -294,7 +294,7 @@ ORIGINS = tuple(_SOURCES) + (_UNKNOWN,)
 CHANNEL_GROUPS = {"qr_store": "store", "referral": "other", "import": "other", "autre": "other", _UNKNOWN: "other"}
 RECENT_CONTACT_DAYS = 30        # « Exclure les clients déjà contactés récemment »
 DAILY_LIMIT_MAX = 100000
-IMPACT_WINDOW_DAYS = 15         # a client « réactivé » = a visit within 15 days (fidclic_impact)
+IMPACT_WINDOW_DAYS = 21         # a client « réactivé » = a visit within 21 days (a relance has no date: measure_window)
 IMPACT_MIN_SENDS = 20           # the shop's own history counts from 20 measured sends
 IMPACT_MIN_SHOPS = 3            # the sector's pool, anonymous, from 3 shops (campaign_learning)
 
@@ -1121,7 +1121,7 @@ def _deliver(tid: str, row: Dict[str, Any], cust: Dict[str, Any], ctx: Dict[str,
     # is logged — « once per absence » and cool-downs see it handled — but
     # nothing is said, pushed or put on the card
     from features import temoin as T
-    if T.holds_automation(tid, row, cust["id"], at):
+    if T.holds_automation(tid, row, cust["id"], at, until):
         _db.automation_log.insert_one({**log, "status": "holdout", "title": None, "body": None,
                                        "target_url": None, "button_label": None})
         return None

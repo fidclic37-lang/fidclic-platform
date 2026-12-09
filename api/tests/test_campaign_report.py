@@ -66,7 +66,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
                              "status": "sent", "sent_at": P(2026, 9, 5), "recipient_ids": sleepers, "segment": "inactive"})
     for cid in sleepers[:6]:
         db.visits.insert_one({"tenant_id": "t1", "customer_id": cid, "amount_paid": 10.0, "visit_time": P(2026, 9, 8)})
-    # B: 28 sept, an Autopilot one — its 15 days end on 13 oct.
+    # B: 28 sept, an Autopilot one, no date of its own — its 21 days end on 19 oct.
     db.campaigns.insert_one({"id": "B", "tenant_id": "t1", "name": "Merci", "content": "x", "status": "sent",
                              "template": "autopilot_weekly", "sent_at": P(2026, 9, 28), "recipient_ids": sleepers[6:]})
     # The month before: one campaign, 2 back.
@@ -85,10 +85,10 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     d = CR.build("t1", "2026-09", P(2026, 10, 10))
     t = d["totals"]
     check("both campaigns of the month are listed", [c["id"] for c in d["campaigns"]] == ["A", "B"])
-    check("only the one whose 15 days are over is counted", t["measured"] == 1 and t["touched"] == 10 and t["came"] == 6, t)
+    check("only the one whose window is over is counted", t["measured"] == 1 and t["touched"] == 10 and t["came"] == 6, t)
     check("its effect: back minus expected anyway", abs(t["extra"] - (6 - t["expected"])) < 0.11 and t["extra"] > 5.5, t)
     check("the money of those back", t["revenue"] == 60.0)
-    check("the other says when its result comes", d["pending"][0]["id"] == "B" and d["pending"][0]["ready_on"] == "2026-10-13")
+    check("the other says when its result comes", d["pending"][0]["id"] == "B" and d["pending"][0]["ready_on"] == "2026-10-19", d["pending"])
     check("and that it is an Autopilot one", d["pending"][0]["autopilot"] is True)
     check("against the month before", d["previous"]["label"] == "août 2026" and d["previous"]["came"] == 2)
     check("the month's CA FidClic", d["fidclic_ca"] == 60.0, d["fidclic_ca"])

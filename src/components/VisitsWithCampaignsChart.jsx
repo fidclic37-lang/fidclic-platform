@@ -349,7 +349,7 @@ const VisitsWithCampaignsChart = () => {
               label="Visits attributed"
               value={selectedCampaign.visits_from_campaign}
               icon={Megaphone}
-              hint="Visits within 15 days of send"
+              hint="Visits during the campaign (21 days without an end date)"
             />
           </div>
 

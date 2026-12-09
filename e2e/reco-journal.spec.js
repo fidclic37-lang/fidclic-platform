@@ -48,8 +48,11 @@ test('an idea is followed from the page to the send, and counted for the super a
   await expect(dialog).toBeVisible({ timeout: 20_000 });
   await dialog.getByRole('button', { name: /^Suivant/ }).click();
   // the demo store may have nobody late today: everyone, the idea stays « ia:en_retard »
+  // counted: there are clients (the demo shop is under 200, so no témoin since 2026-12-09)
+  const counted = page.waitForResponse(async (r) => r.url().includes('/owner/campaigns/audience-preview')
+    && r.ok() && ((await r.json()).count || 0) > 0, { timeout: 20_000 });
   await dialog.getByRole('button', { name: /Tous les clients/ }).click();
-  await expect(dialog.getByTestId('temoin-note')).toBeVisible({ timeout: 20_000 });   // counted: there are clients
+  await counted;
   await dialog.getByRole('button', { name: /^Suivant/ }).click();
   await dialog.getByRole('button', { name: /Envoi immédiat/ }).click();
   const until = page.getByLabel("Sur la carte jusqu'au");

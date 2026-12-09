@@ -49,7 +49,7 @@ export default function AiRecosPage() {
       <h1 className="text-[28px] font-bold leading-tight text-[#0B1C3F]">Recommandations de FidClic IA</h1>
       <p className="mb-3 text-[15px] text-[#475569]">
         Chaque idée montrée aux commerçants — Copilote, Insights, Tableau de bord, « FidClic IA a repéré » — ce qu&apos;ils en ont fait,
-        et ce que les campagnes envoyées ont rapporté, mesuré avec le groupe témoin (15 jours après l&apos;envoi).
+        et ce que les campagnes envoyées ont rapporté, mesuré avec le groupe témoin (à la fin de chaque campagne).
       </p>
       <AiTabs />
       <div className="mb-4 flex flex-wrap gap-2">

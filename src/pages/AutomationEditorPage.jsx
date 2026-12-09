@@ -3126,7 +3126,7 @@ export default function AutomationEditorPage() {
             <Stat icon={Target} label="clients estimés réactivés" value={impact?.reactivated != null ? `~ ${nf(impact.reactivated)}` : '—'} />
             <Stat icon={BarChart3} label="revenu potentiel estimé" value={impact?.revenue != null ? `+${nf(impact.revenue)} €` : '—'}
                   hint={impact?.basket ? `Panier moyen de ces clients : ${impact.basket.toLocaleString('fr-FR')} €` : (impact?.rate != null ? 'Montants des achats inconnus' : '')} />
-            <p className="mt-1 text-[11px] text-[#94A3B8]">Réactivé = revenu en caisse dans les 15 jours qui suivent le message. Ce sont des estimations tirées de vrais envois, jamais des chiffres inventés.</p>
+            <p className="mt-1 text-[11px] text-[#94A3B8]">Réactivé = revenu en caisse dans les 21 jours qui suivent le message. Ce sont des estimations tirées de vrais envois, jamais des chiffres inventés.</p>
           </Panel>
           {TemoinBox}
         </>

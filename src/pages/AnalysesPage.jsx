@@ -12,7 +12,7 @@ import { flash } from '../lib/flash';
 import InfoTip from '../components/InfoTip';
 import ImpactFidClicCard from '../components/ImpactFidClicCard';
 import ImpactDetail from '../components/ImpactDetail';
-import { Uplift, HowItWorks } from '../components/TemoinResult';
+import { Uplift, HowItWorks, hasResult } from '../components/TemoinResult';
 import TrendChart from '../components/TrendChart';
 import ProductReturnBlock from '../components/ProductReturnBlock';
 import { eur } from '../lib/money';
@@ -385,10 +385,11 @@ const ImpactPanel = ({ imp, params }) => {
 
 /* « Ce que FidClic vous rapporte vraiment » (user, 2026-10-25): the groupe
    témoin's answer for the period — the messaged clients against the 15 %
-   kept out at random, 15 days after each send. */
+   kept out at random, each send over its own campaign's dates (2026-12-09);
+   under 30 témoin clients, expected vs actual — always a number. */
 const pctFr = (n) => `${String(n ?? 0).replace('.', ',')} %`;
 const UpliftPanel = ({ u }) => {
-  const measured = u.sent?.n > 0 && u.temoin?.n > 0;
+  const measured = hasResult(u);
   return (
     <section id="temoin" data-testid="uplift-panel" className="mb-4 rounded-2xl border border-[#E9E3FF] bg-[#F8F6FF] p-5">
       <h3 className="flex items-center gap-2 text-[15px] font-bold text-[#0B1C3F]"><FlaskConical size={18} className="text-[#7C3AED]" /> Ce que FidClic vous rapporte vraiment</h3>
@@ -399,31 +400,32 @@ const UpliftPanel = ({ u }) => {
         <>
           <div className="mt-2"><Uplift t={u} big /></div>
           <p className="mt-1 text-[12.5px] text-[#475569]">
-            Sur la période : {pctFr(u.sent.rate)} des {nf(u.sent.n)} clients messagés sont revenus, contre {pctFr(u.temoin.rate)} des {nf(u.temoin.n)} clients
-            du groupe témoin ({u.share} % tirés au hasard, sans message).
+            {u.method === 'attendus'
+              ? <>Sur la période : {nf(u.sent.came)} des {nf(u.sent.n)} clients messagés sont revenus, leurs habitudes en annonçaient {String(u.expected_clients ?? 0).replace('.', ',')}.</>
+              : <>Sur la période : {pctFr(u.sent.rate)} des {nf(u.sent.n)} clients messagés sont revenus, contre {pctFr(u.temoin.rate)} des {nf(u.temoin.n)} clients
+                du groupe témoin ({u.share} % tirés au hasard, sans message).</>}
           </p>
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
             {[['campagnes', 'Campagnes'], ['automatisations', 'Relances automatiques']].map(([k, l]) => {
               const b = u.by?.[k];
-              const ok = b?.sent?.n > 0 && b?.temoin?.n > 0;
+              if (!hasResult(b)) return null;
               return (
                 <div key={k} className="rounded-xl bg-white p-3 text-[12.5px]">
                   <p className="font-semibold text-[#334155]">{l}</p>
-                  {ok ? <><p className={`text-[16px] font-extrabold ${b.extra_revenue > 0 ? 'text-[#059669]' : 'text-[#475569]'}`}>
-                    {b.extra_revenue > 0 ? `+${money(b.extra_revenue)}` : 'Pas d\'effet mesuré'}</p>
-                    <p className="text-[#64748B]">{pctFr(b.sent.rate)} revenus avec le message · {pctFr(b.temoin.rate)} sans</p></>
-                    : <p className="text-[#64748B]">Pas encore mesuré sur la période.</p>}
+                  <Uplift t={b} />
+                  <p className="text-[#64748B]">{b.method === 'attendus'
+                    ? `${nf(b.sent.came)} revenus, ${String(b.expected_clients ?? 0).replace('.', ',')} attendus d'après leurs habitudes`
+                    : `${pctFr(b.sent.rate)} revenus avec le message · ${pctFr(b.temoin.rate)} sans`}</p>
                 </div>
               );
             })}
           </div>
-          {!u.enough && <p className="mt-2 text-[12.5px] text-[#92400E]">Indicatif : {nf(u.temoin.n)} clients témoins seulement, il en faut {u.min_hold} pour conclure.</p>}
         </>
       ) : (
-        <p className="mt-2 text-[13px] text-[#475569]">Pas encore de mesure sur la période : le résultat arrive {u.window_days} jours après chaque envoi avec groupe témoin
-          {u.pending ? ` (${nf(u.pending)} message${u.pending > 1 ? 's' : ''} en cours de mesure)` : ''}.</p>
+        <p className="mt-2 text-[13px] text-[#475569]">Le résultat arrive à la fin de chaque campagne
+          {u.pending ? ` (${nf(u.pending)} message${u.pending > 1 ? 's' : ''} dont la campagne est en cours)` : ''}.</p>
       )}
-      {measured && u.pending > 0 && <p className="mt-1 text-[12px] text-[#64748B]">{nf(u.pending)} message{u.pending > 1 ? 's' : ''} de moins de {u.window_days} jours, encore en mesure.</p>}
+      {measured && u.pending > 0 && <p className="mt-1 text-[12px] text-[#64748B]">{nf(u.pending)} message{u.pending > 1 ? 's' : ''} dont la campagne n'est pas finie : comptés à sa fin.</p>}
       <HowItWorks t={u} />
     </section>
   );

@@ -5,7 +5,8 @@ Pro AI only.
 WHEN
     The owner picks the day of the month (1–28; 16 by default). On that day the
     daily cron writes the report of the month before — once per month. A
-    campaign is only counted once its WINDOW_DAYS are over: picked before the
+    campaign is only counted once its own window is over (its end date,
+    WINDOW_DAYS without one — services/measure_window): picked before the
     16th, the last sends of the month are listed « pas encore mesurables »
     with the day their result comes, and left out of the totals.
 
@@ -47,6 +48,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from auth import require_role
+from services import measure_window as W
 from models import TokenData
 from features import role_perms as _RP  # noqa: E402  (« Modifier » checks, 2026-10-22)
 
@@ -137,7 +139,7 @@ def _campaign_rows(tid: str, month: str, at: datetime) -> List[Dict[str, Any]]:
             "autopilot": str(c.get("template") or "").startswith("autopilot"),
             "n": m["n"], "came": m["came"], "expected": m["expected"],
             "extra": round(m["came"] - m["expected"], 1), "revenue": m["revenue"], "mature": m["mature"],
-            "ready_on": (sent_at + timedelta(days=CL.WINDOW_DAYS)).astimezone(PARIS).date().isoformat() if sent_at else None,
+            "ready_on": W.campaign_end(c).astimezone(PARIS).date().isoformat() if sent_at else None,
         })
     rows.sort(key=lambda r: r["sent_at"] or "")
     return rows
@@ -220,7 +222,8 @@ def build(tid: str, month: str, at: Optional[datetime] = None) -> Dict[str, Any]
         "autopilot": auto,
         "learnings": [f["sentence"] for f in learn[:4]],
         "advice": _advice(tid, totals, learn, auto),
-        "method": (f"Une campagne est mesurée {CL.WINDOW_DAYS} jours après son envoi : les clients revenus sont "
+        "method": ("Une campagne est mesurée une fois terminée (à sa date de fin, "
+                   f"{CL.WINDOW_DAYS} jours après l'envoi si elle n'en a pas) : les clients revenus sont "
                    "comparés à ceux qui seraient venus de toute façon, d'après leurs habitudes des 6 derniers mois."),
     }
 

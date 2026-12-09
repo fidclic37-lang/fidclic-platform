@@ -9,7 +9,7 @@ and what became of it — so the ranking (PR-B) can learn from each data point.
     dismissed / later / accepted   the Copilote's own buttons
     sent       read from the campaigns: each keeps `reco_key` (and where it
                came from) — sent now, scheduled or by the Autopilot alike
-    result     the groupe témoin's answer for that campaign, 15 days after
+    result     the groupe témoin's answer for that campaign, at its window's end
 
 One row per (shop, idea, surface, kind, Paris day, store view), its count `n`
 incremented: a page view is one upsert per idea, never a growing log. No
@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Query
 
 from features.platform_access import require_admin
+from services import measure_window as W
 from models import TokenData
 
 router = APIRouter(tags=["reco-journal"])
@@ -204,8 +205,8 @@ def _sent(q: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 def _result(c: Dict[str, Any], now: datetime) -> Dict[str, Any]:
-    """What the témoin says of one campaign. Once its 15 days are over the
-    answer is final: kept on the campaign (`reco_result`), never recounted."""
+    """What the témoin says of one campaign. Once its window is over (its own
+    dates, else 21 days: services/measure_window) the answer is final: kept on the campaign (`reco_result`), never recounted."""
     from features import temoin as T
     at = _aware(c["sent_at"])
     base = {"campaign_id": c.get("id"), "sent_at": at.isoformat(), "surface": c.get("reco_surface")}
@@ -219,7 +220,9 @@ def _result(c: Dict[str, Any], now: datetime) -> Dict[str, Any]:
         res: Dict[str, Any] = {"measured": False}
     else:
         res = {"measured": True, "enough": bool(b.get("enough")), "pending": int(b.get("pending") or 0),
-               "extra_revenue": b.get("extra_revenue"), "points": b.get("points"), "ready_on": b.get("ready_on")}
+               "extra_revenue": b.get("extra_revenue"), "extra_clients": b.get("extra_clients"),
+               "method": b.get("method"), "headline": b.get("headline"),
+               "points": b.get("points"), "ready_on": b.get("ready_on")}
     if not res.get("pending"):
         try:
             _db.campaigns.update_one({"id": c.get("id"), "tenant_id": c.get("tenant_id")},
@@ -255,21 +258,32 @@ def _eur(n: float) -> str:
 
 
 def line(o: Optional[Dict[str, Any]]) -> Optional[str]:
-    """The owner's one line on the card — only what the témoin can say."""
+    """The owner's one line on the card. Never « trop peu » (user, 2026-12-09):
+    the témoin when it has 30, else « d'après leurs habitudes » (≈); from
+    100 € the euros lead, under it the clients back (features/temoin)."""
     if not o or "enough" not in o:
         return None
     if int(o.get("pending") or 0) > 0:
         at = _aware(o.get("sent_at"))
         if not at:
             return None
-        ready = at + timedelta(days=15)
+        ready = _aware(o.get("ready_on")) or at + timedelta(days=W.NO_DURATION_DAYS)
         return f"Envoyée le {at.astimezone(PARIS):%d/%m}, résultat le {ready.astimezone(PARIS):%d/%m}"
-    if not o.get("enough"):
-        return "La dernière fois : trop peu de clients témoins pour conclure"
+    habits = not o.get("enough") and o.get("method") == "attendus"
+    if not o.get("enough") and not habits:
+        return None                                   # an old « too few » stored before 2026-12-09
+    how, about = ("d'après leurs habitudes", "≈ ") if habits else ("mesuré avec le groupe témoin", "")
     x = _num(o.get("extra_revenue"))
-    if x is None or x <= 0:
-        return "La dernière fois : pas de gain mesuré"
-    return f"La dernière fois : +{_eur(x)} € (mesuré avec le groupe témoin)"
+    n = _num(o.get("extra_clients"))
+    if x is not None and x >= 100:
+        return f"La dernière fois : {about}+{_eur(x)} € ({how})"
+    if n is not None and n > 0:
+        n = round(n)
+        s = "s" if n > 1 else ""
+        return f"La dernière fois : {about}+{n} client{s} revenu{s} ({how})"
+    if n is None and x is not None and x > 0:          # stored before the clients were kept
+        return f"La dernière fois : {about}+{_eur(x)} € ({how})"
+    return "La dernière fois : pas de gain mesuré"
 
 
 def attach(tid: Optional[str], items: Iterable[Dict[str, Any]]) -> None:
@@ -282,7 +296,8 @@ def attach(tid: Optional[str], items: Iterable[Dict[str, Any]]) -> None:
             o = res.get(key_of(item) or "")
             text = line(o)
             if text:
-                item["last_result"] = {"text": text, "euros": o.get("extra_revenue") if o.get("enough") else None,
+                item["last_result"] = {"text": text, "euros": o.get("extra_revenue") if not o.get("pending") else None,
+                                       "won": text.startswith("La dernière fois : ") and "+" in text,
                                        "sent_at": o.get("sent_at")}
     except Exception as exc:
         print(f"reco_journal: results not attached ({exc})")

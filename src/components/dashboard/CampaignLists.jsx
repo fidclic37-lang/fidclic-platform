@@ -19,7 +19,7 @@ const TABS = [
   { key: 'clicks', label: 'Clics', icon: MousePointerClick,
     note: "Un clic = le client a appuyé sur le lien ou sur « Voir l'offre » de la campagne. Ouvrir sa carte ou lire la notification n'est pas un clic."  },
   { key: 'sales', label: 'Ventes attribuées', icon: ShoppingCart,
-    note: 'Une vente est attribuée quand un client passe en caisse dans les {d} jours après avoir reçu la campagne — même sans avoir cliqué. Chaque passage compte pour une seule campagne, la plus récente.' },
+    note: 'Une vente est attribuée quand un client passe en caisse pendant la campagne, jusqu\'à sa date de fin ({d} jours sans date) — même sans avoir cliqué. Chaque passage compte pour une seule campagne, la plus récente.' },
 ];
 
 const nf = (n) => Number(n || 0).toLocaleString('fr-FR');
@@ -136,7 +136,7 @@ export default function CampaignLists({ period, start = 'campaigns', onClose, on
           })}
         </div>
         <div className="overflow-y-auto px-5 py-3" data-testid={`campaign-lists-${tab}`}>
-          <p className="mb-2 rounded-xl bg-[#F8FAFF] px-3 py-2 text-[12.5px] text-[#475569]">{meta.note.replace('{d}', d?.window_days || 15)}</p>
+          <p className="mb-2 rounded-xl bg-[#F8FAFF] px-3 py-2 text-[12.5px] text-[#475569]">{meta.note.replace('{d}', d?.window_days || 21)}</p>
           {err && <p className="py-6 text-center text-[13px] text-[#B91C1C]">{err}</p>}
           {!d && !err && <p className="flex items-center justify-center gap-2 py-8 text-[13px] text-[#64748B]"><Loader2 size={16} className="animate-spin" /> Chargement…</p>}
           {body}

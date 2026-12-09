@@ -8,7 +8,7 @@ repéré ») and is multiplied by what was learned, ×0.25 to ×4:
 
     taken       how often the owner opens it when shown — a Beta posterior,
                 the network's rate for that idea as its prior (8 views' worth)
-    paid        € per measured send (groupe témoin, 15 days, final results
+    paid        € per measured send (groupe témoin, its own window, final results
                 only) — the shop's own, pulled toward the network's until it
                 has 3 sends of its own
     pushed back « Pas pertinent » and « Plus tard » lower it

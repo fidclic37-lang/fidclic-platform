@@ -48,10 +48,12 @@ READERS = ["business_owner", "administrateur", "manager"]
 router = APIRouter(tags=["analyses"])
 _db = None
 
+from services import measure_window as _MW
+
 LOYAL_VISITS = 5
 INACTIVE_DAYS = 30
 NEW_DAYS = 30
-ATTRIBUTION_DAYS = 15
+ATTRIBUTION_DAYS = _MW.NO_DURATION_DAYS   # a campaign without dates; with dates: until its end (measure_window)
 
 HOURS = [(8, 10), (10, 12), (12, 14), (14, 16), (16, 18), (18, 20)]
 # Whole day names: the browser's translator turned the short ones into
@@ -262,7 +264,7 @@ def _tab_vue(r: Reader) -> Dict[str, Any]:
          "delta_pct": _delta(tot.n, prev.n), "anchor": "weekdays", "row": 2},
         {"key": "campaign_visits", "label": "Visites avec campagnes", "value": campaign_visits,
          "icon": "send", "delta_pct": _delta(campaign_visits, prev_campaign_visits),
-         "hint": f"Venus dans les {FI.WINDOW_DAYS} jours suivant une campagne", "tab": "campagnes", "row": 2},
+         "hint": "Venus pendant une campagne (jusqu'à sa fin)", "tab": "campagnes", "row": 2},
         {"key": "clients", "label": "Clients totaux", "value": len(people), "icon": "users",
          "delta_pct": _delta(len(people), len(people) - new_in_window),
          "to": "/dashboard/customers", "row": 2},
@@ -306,7 +308,8 @@ def _tab_vue(r: Reader) -> Dict[str, Any]:
         "sources": sources, "window_days": FI.WINDOW_DAYS,
         # « attendus de toute façon » (user, 2026-10-25): shown apart, not in CA FidClic
         "attendus": imp["attendus"],
-        "note": (f"Compté : les visites dans les {FI.WINDOW_DAYS} jours suivant une campagne, "
+        "note": ("Compté : les visites pendant une campagne (jusqu'à sa date de fin, "
+                 f"{FI.WINDOW_DAYS} jours si elle n'en a pas), après "
                  "une notification de géolocalisation, une offre ou une automatisation, et toutes "
                  "les visites des clients venus par parrainage. Un simple passage en caisse "
                  "n'est pas compté, ni un client venu à son rythme habituel après un message "

@@ -24,8 +24,8 @@ THE ONE FIGURE THAT COULD LIE
     page uses, and the page prints that sentence under the figure rather
     than letting it be read as an email open rate.
 
-    "CA généré" is the spend of recipients in the ATTRIBUTION_DAYS after the
-    send, each visit once (the latest campaign before it) — counted by
+    "CA généré" is the spend of recipients during the campaign's own window
+    (its end date, 21 days without one), each visit once (the latest campaign before it) — counted by
     services/campaign_figures, the same for Analyses › Campagnes (QA F32). It
     is an association, not a proof, and it carries its own note.
 
@@ -291,6 +291,10 @@ class PreviewIn(BaseModel):
     audience: K.AudienceIn
     exclude_ids: Optional[List[str]] = None
     template: Optional[str] = None
+    # the campaign's last day and its send time, for the groupe témoin's
+    # « a week or more » (none = no date of its own, 21 days)
+    ends_on: Optional[str] = None
+    schedule_at: Optional[str] = None
 
 
 @router.post("/api/owner/campaigns/audience-preview")
@@ -331,7 +335,10 @@ def audience_preview(req: PreviewIn, request: Request = None,
                   "next_reward": tpl.get("reward_description") or "votre récompense"}
     # how many of them the groupe témoin will keep out of this send (told on screen)
     from features import temoin as T
-    held = T.hold_count(len(people)) if T.for_campaign(req.template, len(people)) and T.enabled(tid) else 0
+    from services import measure_window as W
+    when = _aware(req.schedule_at)
+    days = W.campaign_days({"sent_at": when if when and when > at else at, "visible_until": req.ends_on})
+    held = T.hold_count(len(people), days) if T.for_campaign(req.template, len(people)) and T.enabled(tid) else 0
     return {"count": len(people), "label": label, "zone": zone, "sample": sample, "names": names,
             "ids": [c["id"] for c in people] if len(people) <= 5000 else None,
             "temoin": held, "temoin_share": int(T.SHARE * 100)}
@@ -405,7 +412,7 @@ def campaign_detail(campaign_id: str, request: Request = None,
                     token_data: TokenData = Depends(require_role(SENDERS, partial_ok=True))):
     """A row of « Vos campagnes récentes » opened (user, 2026-10-10: a click
     always shows the campaign): what was said, to whom, when, and — once sent —
-    what it did (opens, clicks, clients back within 15 days, their spend)."""
+    what it did (opens, clicks, clients back during the campaign — its own dates, else 21 days — their spend)."""
     tid = token_data.tenant_id
     at = _now()
     scope = S.resolve(token_data, request)
@@ -420,9 +427,12 @@ def campaign_detail(campaign_id: str, request: Request = None,
     stats = None
     if c.get("status") == "sent" and sent_at:
         opened = _opened_ids(tid, ids, sent_at, c)
+        # « Clients revenus »: during the campaign's own window, as « CA généré »
+        # and its groupe témoin (services/measure_window, user 2026-12-09)
+        from services import measure_window as W
         back = _db.visits.distinct("customer_id", {
             "tenant_id": tid, "customer_id": {"$in": ids},
-            "visit_time": {"$gte": sent_at, "$lte": sent_at + timedelta(days=ATTRIBUTION_DAYS)},
+            "visit_time": {"$gte": sent_at, "$lte": W.campaign_end(c)},
             **S.visit_filter(scope)}) if ids else []
         delivered = int(c.get("delivered_count") or 0)
         stats = {"recipients": len(ids), "delivered": min(delivered, len(ids)) if delivered else None,
@@ -430,7 +440,7 @@ def campaign_detail(campaign_id: str, request: Request = None,
                  "clicks": CF.clicks(c), "came_back": len(back),
                  "came_back_rate": _pct(len(back), len(ids)),
                  "revenue": CF.attribution(_db, tid, [c], S.visit_filter(scope))[c["id"]]["revenue"],
-                 "window_days": ATTRIBUTION_DAYS, "open_window_h": OPEN_WINDOW_H}
+                 "window_days": W.campaign_days(c), "open_window_h": OPEN_WINDOW_H}
         from features import temoin as T
         stats["temoin"] = T.campaign_block(tid, c, at)
     _, until = K.window(c) if sent_at else (None, None)
@@ -875,8 +885,12 @@ def compose(req: Compose, request: Request = None,
     cid = previous["id"] if previous else str(uuid.uuid4())
     # groupe témoin (user, 2026-10-25): 15 % drawn at random get nothing, to
     # measure what the message really brought in — never for one client
+    # groupe témoin only for a campaign of a week or more, ≥ 30 held (user,
+    # 2026-12-09) — its length from its own dates, counted from its send
     from features import temoin as T
-    people, held = T.split(tid, people, cid, req.template)
+    from services import measure_window as W
+    days = W.campaign_days({"sent_at": send_at, "kind": kind, **terms, "visible_until": visible_until})
+    people, held = T.split(tid, people, cid, req.template, days)
 
     doc = {
         "id": cid,

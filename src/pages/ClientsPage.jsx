@@ -271,10 +271,10 @@ const ComposeModal = ({ count, label, onClose, onSend }) => {
   const [err, setErr] = useState('');
   const ready = title.trim() && message.trim();
   // groupe témoin (user, 2026-10-25): « Contacter (N) » keeps clients out too — said here;
-  // 15 %, at least 4, never more than half (2026-10-29)
+  // 15 %, only from 30 held (≈ 200 clients, 2026-12-09); no date of its own: 21 days
   const [tem, setTem] = useState(null);
   useEffect(() => { ownerAPI.temoinSettings().then(({ data }) => setTem(data)).catch(() => {}); }, []);
-  const held = tem?.enabled ? holdCount(count, tem.share || 15, tem.min_hold_send || 4) : 0;
+  const held = tem?.enabled ? holdCount(count, tem.share || 15, tem.min_hold || 30) : 0;
 
   const send = async () => {
     setBusy(true); setErr('');

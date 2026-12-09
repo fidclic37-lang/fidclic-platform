@@ -101,6 +101,11 @@ export default function CampaignWizard({ initial, startStep = 1, page, onClose, 
       customer_ids: a.mode === 'custom' ? a.customer_ids : null, km: a.mode === 'zone' ? Number(a.km) : null,
       filters: a.mode === 'all' ? null : filters };
   }, [s.audience]);
+  // the groupe témoin is drawn only for a campaign of a week or more (user,
+  // 2026-12-09): the preview needs its last day (untilOf, below) and when it leaves
+  const pvEndsOn = (OFFERISH.includes(s.kind) ? s.offer?.end_date : s.kind === 'defi' ? s.defi?.end_date
+    : s.kind === 'evenement' ? s.event?.date : s.visibleUntil) || null;
+  const pvLeaves = s.sendMode === 'later' && s.date && s.time ? new Date(`${s.date}T${s.time}:00`).toISOString() : null;
   useEffect(() => {
     const a = s.audience;
     if ((a.mode === 'segment' && !a.segment) || (a.mode === 'custom' && !a.customer_ids.length)) {
@@ -108,16 +113,18 @@ export default function CampaignWizard({ initial, startStep = 1, page, onClose, 
     }
     let alive = true;
     const t0 = setTimeout(() => {
-      ownerAPI.campaignAudiencePreview({ audience: audienceBody, ...(s.template ? { template: s.template } : {}) })
+      ownerAPI.campaignAudiencePreview({ audience: audienceBody, ...(s.template ? { template: s.template } : {}),
+        ...(pvEndsOn ? { ends_on: pvEndsOn } : {}), ...(pvLeaves ? { schedule_at: pvLeaves } : {}) })
         .then(({ data }) => { if (alive) { setPreview(data); setPreviewErr(''); if (data.names) setPicked((p) => ({ ...data.names, ...p })); } })
         .catch((e) => { if (alive) { setPreview(null); setPreviewErr(e?.response?.data?.detail || 'Destinataires indisponibles.'); } });
     }, 250);
     return () => { alive = false; clearTimeout(t0); };
-  }, [audienceBody]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [audienceBody, pvEndsOn, pvLeaves]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // groupe témoin (user, 2026-10-25): 15 % of a group send (at least 4, never
-  // more than half — 2026-10-29), at random, are kept
-  // out to measure what it really brings in — the owner is told, never unaware
+  // groupe témoin (user, 2026-10-25): 15 % of a group send, at random, are kept
+  // out to measure what it really brings in — only when that is at least 30
+  // clients and the campaign lasts a week or more (2026-12-09); the owner is
+  // told, never unaware
   const temoin = preview?.temoin || 0;
   const sendCount = preview ? preview.count - temoin : null;
   const TemoinNote = temoin > 0 ? (

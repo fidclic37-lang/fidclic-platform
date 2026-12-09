@@ -3,6 +3,8 @@
  * get nothing, to measure what FidClic really brings in — and the owner is
  * told: in the composer, in Paramètres › Notifications (with its switch) and
  * on Analyses (« Ce que FidClic vous rapporte vraiment »). Local server only.
+ * 2026-12-09: only for a campaign of a week or more with ≥ 30 held (≈ 200
+ * clients); smaller or shorter — everyone gets it; never « pas assez de données ».
  */
 import { test, expect } from '@playwright/test';
 import { holdCount } from '../src/lib/temoin.js';
@@ -20,9 +22,13 @@ test('the owner is told about the groupe témoin, and can switch it', async ({ p
   const SH = { ...H, 'X-FidClic-Store': store };
   const all = await (await request.post('/api/owner/campaigns/audience-preview', { headers: SH, data: { audience: { mode: 'all' } } })).json();
   expect(all.temoin).toBe(holdCount(all.count));
-  // small sends (user, 2026-10-29): at least 4, never more than half — the server says the same
+  // small sends (user, 2026-12-09): nobody held — the server says the same
   const six = await (await request.post('/api/owner/campaigns/audience-preview', { headers: SH, data: { audience: { mode: 'custom', customer_ids: (all.ids || []).slice(0, 6) } } })).json();
-  if ((all.ids || []).length >= 6) expect(six.temoin).toBe(3);
+  if ((all.ids || []).length >= 6) expect(six.temoin).toBe(0);
+  // a campaign of under a week: nobody held, whatever its size
+  const soon = new Date(Date.now() + 5 * 864e5).toISOString().slice(0, 10);
+  const short = await (await request.post('/api/owner/campaigns/audience-preview', { headers: SH, data: { audience: { mode: 'all' }, ends_on: soon } })).json();
+  expect(short.temoin).toBe(0);
 
   await page.goto('/login');
   await page.evaluate(([t, s]) => {
@@ -38,8 +44,13 @@ test('the owner is told about the groupe témoin, and can switch it', async ({ p
   await dialog.getByRole('button', { name: /^Suivant/ }).click();
   await dialog.getByRole('button', { name: /Tous les clients/ }).click();
   const note = dialog.getByTestId('temoin-note');
-  await expect(note).toContainText(`Groupe témoin : ${all.temoin.toLocaleString('fr-FR')} clients`, { timeout: 20_000 });
-  await expect(note).toContainText('tirés au hasard');
+  if (all.temoin > 0) {
+    await expect(note).toContainText(`Groupe témoin : ${all.temoin.toLocaleString('fr-FR')} clients`, { timeout: 20_000 });
+    await expect(note).toContainText('tirés au hasard');
+  } else {
+    await expect(dialog.getByText(/Tous les clients/).first()).toBeVisible();
+    await expect(note).toHaveCount(0);
+  }
   await page.screenshot({ path: 'test-results/temoin-composer.png' });
   await dialog.getByRole('button', { name: 'Fermer' }).first().click().catch(() => {});
 
@@ -62,7 +73,8 @@ test('the owner is told about the groupe témoin, and can switch it', async ({ p
   const card = page.getByTestId('temoin-settings');
   await expect(card).toBeVisible({ timeout: 20_000 });
   await expect(card).toContainText('15 % des clients');
-  await expect(card).toContainText('au moins 4, jamais plus de la moitié');
+  await expect(card).toContainText("au moins 7 jours");
+  await expect(card).toContainText('au moins 30');
   await expect(card).toContainText('anniversaire, récompense, bienvenue');
   const sw = card.getByRole('switch', { name: 'Groupe témoin' });
   await expect(sw).toHaveAttribute('aria-checked', 'true');
@@ -82,6 +94,8 @@ test('the owner is told about the groupe témoin, and can switch it', async ({ p
   await expect(panel).toBeVisible({ timeout: 20_000 });
   await panel.getByRole('button', { name: /Comment c'est calculé/ }).click();
   await expect(panel.getByTestId('temoin-how')).toContainText('groupe témoin');
+  await expect(panel.getByTestId('temoin-how')).toContainText('au moins 7 jours');
+  await expect(panel).not.toContainText(/assez de données|il en faut/);
   await panel.scrollIntoViewIfNeeded();
   await page.screenshot({ path: 'test-results/temoin-analyses.png' });
   // « attendus de toute façon » (2026-10-25): set apart from CA FidClic, said in the panel
