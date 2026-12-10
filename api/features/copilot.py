@@ -1134,6 +1134,27 @@ def _save_steps(doc: Dict[str, Any], steps: List[Dict[str, Any]], **extra) -> No
     _db.copilot_plans.update_one(_plan_q(doc["tenant_id"], doc.get("store")), {"$set": {"steps": steps, **extra}})
 
 
+def _step_draft(doc: Dict[str, Any], step_id: str) -> Optional[str]:
+    """The draft of a step, as the plan holds it now."""
+    held = _db.copilot_plans.find_one(_plan_q(doc["tenant_id"], doc.get("store")), {"_id": 0, "steps": 1}) or {}
+    return next((s.get("campaign_id") for s in held.get("steps") or [] if s.get("id") == step_id), None)
+
+
+def _attach_draft(doc: Dict[str, Any], step: Dict[str, Any], cid: str) -> bool:
+    """Gives a step its draft — once. « Préparer » and « Valider » fired twice
+    at the same time each wrote a draft, and each was sent (user, 2026-12-09):
+    the plan takes the first, the other is thrown away and the step keeps the
+    first one's. False when it was the other one."""
+    _db.copilot_plans.update_one(
+        {**_plan_q(doc["tenant_id"], doc.get("store")), "steps": {"$elemMatch": {"id": step["id"], "campaign_id": None}}},
+        {"$set": {"steps.$.campaign_id": cid}})
+    held = _step_draft(doc, step["id"])
+    step["campaign_id"] = held
+    if held != cid:
+        _db.campaigns.delete_one({"id": cid, "tenant_id": doc["tenant_id"], "status": "draft"})
+    return held == cid
+
+
 def _step_date(doc: Dict[str, Any], step: Dict[str, Any]) -> date:
     return date.fromisoformat(doc["start"]) + timedelta(days=int(step["offset"]))
 
@@ -1215,11 +1236,8 @@ def autopilot_prepare(tid: str, at: Optional[datetime] = None, force: bool = Fal
         if step["kind"] == "campaign" and not step.get("campaign_id") \
                 and _step_date(doc, step) >= shop.at.date():
             cid = _prepare_step(shop, step)
-            if cid:
-                step["campaign_id"] = cid
+            if cid and _attach_draft(doc, step, cid):
                 made += 1
-    if made:
-        _save_steps(doc, doc["steps"])
     return made
 
 
@@ -1477,30 +1495,35 @@ def approve(step_id: str, request: Request = None,
     if not step or step["kind"] != "campaign":
         raise HTTPException(status_code=404, detail="Étape introuvable")
     if not step.get("campaign_id"):
-        step["campaign_id"] = _prepare_step(shop, step)
-        if not step["campaign_id"]:
+        cid = _prepare_step(shop, step)
+        if not cid:
             raise HTTPException(status_code=409, detail="Aucun client ne correspond à cette étape aujourd'hui.")
-        _save_steps(doc, doc["steps"])
+        _attach_draft(doc, step, cid)
     camp = _db.campaigns.find_one({"id": step["campaign_id"], "tenant_id": tid}, {"_id": 0})
     if not camp or camp.get("status") != "draft":
         raise HTTPException(status_code=409, detail="Cette étape a déjà été validée.")
 
     day = _step_date(doc, step)
+    # The draft is taken once: of two « Valider » at the same time, the second
+    # no longer finds it and sends nothing.
+    def take(**fields) -> None:
+        got = _db.campaigns.update_one({"id": camp["id"], "tenant_id": tid, "status": "draft"}, {"$set": fields})
+        if not got.modified_count:
+            raise HTTPException(status_code=409, detail="Cette étape a déjà été validée.")
+
     if day <= shop.at.date():
-        people = list(_db.customers.find({"tenant_id": tid, "id": {"$in": camp.get("recipient_ids") or []}},
+        people = list(_db.customers.find({"tenant_id": tid, "id": {"$in": camp.get("recipient_ids") or []}, "deleted_at": None},
                                          {"_id": 0}))
         camp["sent_at"] = shop.at
         camp.setdefault("channels", {"push": True, "wallet": True})
         # saved as sent, its delivery « pending », before delivering: a send cut
         # half-way is finished by the tick (campaigns_page.resume_due)
-        _db.campaigns.update_one({"id": camp["id"]}, {"$set": {
-            "status": "sent", "sent_at": shop.at, "channels": camp["channels"],
-            "delivery": {"done": False, "at": shop.at}}})
+        take(status="sent", sent_at=shop.at, channels=camp["channels"], delivery={"done": False, "at": shop.at})
         res = C._deliver(tid, camp, people)
         C.finish(camp["id"], res, shop.at)
         return {"status": "sent", "audience": len(people)}
     when = datetime(day.year, day.month, day.day, SEND_HOUR_UTC, 55, tzinfo=timezone.utc)
-    _db.campaigns.update_one({"id": camp["id"]}, {"$set": {"status": "scheduled", "scheduled_for": when}})
+    take(status="scheduled", scheduled_for=when)
     return {"status": "scheduled", "scheduled_for": when.isoformat()}
 
 

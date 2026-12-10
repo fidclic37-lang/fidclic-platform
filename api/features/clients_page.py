@@ -558,9 +558,9 @@ def _paris_day_bounds(day_from: str, day_to: str) -> Optional[Tuple[datetime, da
         paris = ZoneInfo("Europe/Paris")
         start = datetime.fromisoformat(a).replace(tzinfo=paris)
         end = (datetime.fromisoformat(b) + timedelta(days=1)).replace(tzinfo=paris)
-    except ValueError:
+        return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+    except (ValueError, OverflowError):              # not a day, or past the calendar's last one
         return None
-    return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
 
 
 def _period_sales(tid: str, scope: Optional["S.Scope"],
@@ -737,6 +737,75 @@ def _filtered(rows: List[Dict[str, Any]], at: datetime, shop_avg: float, local_i
             if subscribed is not None and ((c.get("id") in subscribed) != (x["notif"] == "oui")):
                 continue
         out.append(c)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# a filter saved on this page, read back (a campaign, an automation, Segmentation)
+# ---------------------------------------------------------------------------
+class UnreadableFilter(ValueError):
+    """A saved filter that says something this page does not understand. Read
+    loosely it would widen — to every client, for a send (user, 2026-12-09) —
+    so nobody reads it loosely: it is refused."""
+
+
+_NUMBERS = ("visits_min", "visits_max", "spent_min", "spent_max", "basket_min", "age_min", "age_max")
+_DAYS = (("joined_from", "joined_to"), ("last_from", "last_to"), ("sales_from", "sales_to"))
+_WORDS = ("segment", "status", "spend", "joined", "search", "source", "card", "tier", "postal", "notif", "age_band")
+_SETTINGS = ("sort", "page", "per_page")           # how the table was shown, not who is in it
+
+
+def _known_segment(key: str) -> bool:
+    return key in {s["key"] for s in SEGMENTS} or drill_down(key) or key.startswith(("client:", "place:"))
+
+
+def filter_people(tid: str, filters: Any, rows: List[Dict[str, Any]], at: datetime,
+                  scope: Optional["S.Scope"] = None) -> List[Dict[str, Any]]:
+    """Of these clients, the ones the saved filter lists on the Clients page:
+    the same code as the table (_filtered)."""
+    from services import sources as SRC
+    if not isinstance(filters, dict):
+        raise UnreadableFilter("filters")
+    known = set(_NUMBERS) | set(_WORDS) | set(_SETTINGS) | {d for pair in _DAYS for d in pair}
+    f: Dict[str, str] = {}
+    for k, v in filters.items():
+        if v is None or v == "" or k in _SETTINGS:
+            continue
+        if k not in known or isinstance(v, (dict, list, tuple, set, bool)):
+            raise UnreadableFilter(k)
+        f[k] = str(v)
+    get = lambda k: f.get(k, "")                                        # noqa: E731
+    for k in _NUMBERS:
+        n = _num_or_none(get(k)) if get(k) else 0.0
+        if n is None or not math.isfinite(n):             # « nan » is under no number: it kept everybody
+            raise UnreadableFilter(k)
+    for a, b in _DAYS:
+        if (get(a) or get(b)) and _paris_day_bounds(get(a), get(b)) is None:
+            raise UnreadableFilter(a)
+    for k, allowed in (("spend", SPEND_BANDS), ("joined", JOINED_BANDS), ("age_band", AGE_BANDS),
+                       ("card", ("active", "deleted", "recent")), ("notif", ("oui", "non"))):
+        if get(k) and get(k) not in allowed:
+            raise UnreadableFilter(k)
+    if get("source") and get("source") not in SRC.SOURCES and get("source") != SRC.UNKNOWN:
+        raise UnreadableFilter("source")
+    if get("postal") and not any(ch.isdigit() for ch in get("postal")):
+        raise UnreadableFilter("postal")
+    if not all(_known_segment(k) for k in _many(get("segment"))):
+        raise UnreadableFilter("segment")
+
+    x = _extra(get("tier"), get("visits_min"), get("visits_max"), get("spent_min"), get("spent_max"),
+               get("basket_min"), get("postal"), get("notif"))
+    if x["notif"]:
+        x["_subscribed"] = _subscribed_ids(tid)
+    out = _filtered(rows, at, _shop_average_ticket(rows), _local_ids(tid, rows), get("segment"), get("status"),
+                    get("spend"), get("joined"), get("search"), R.load(tid), source=get("source"), extra=x, card=get("card"),
+                    joined_bounds=_paris_day_bounds(get("joined_from"), get("joined_to")),
+                    last_bounds=_paris_day_bounds(get("last_from"), get("last_to")),
+                    age_min=_num_or_none(get("age_min")), age_max=_num_or_none(get("age_max")), age_band=get("age_band"))
+    sales = _paris_day_bounds(get("sales_from"), get("sales_to"))
+    if sales:
+        came = _period_sales(tid, scope, sales)
+        out = [c for c in out if c["id"] in came]
     return out
 
 
