@@ -198,6 +198,9 @@ def period_of(message: str, at: datetime) -> Dict[str, Any]:
         return out("avant-hier", d, d + timedelta(days=1))
     if re.search(r"\bhier\b|\byesterday\b", m):
         return out("hier", midnight - timedelta(days=1), midnight)
+    if re.search(r"depuis (le (tout )?debut|toujours|l'?ouverture|mon arrivee|mon inscription|que je suis)|"
+                 r"\ball[- ]time\b|\bsince (the )?(beginning|start|opening|i joined|we joined)|\bever\b", m):
+        return last_days("les 2 dernières années (2 ans au plus)", MAX_WORDS_DAYS)
     hit = re.search(r"(\d{1,3})\s*(?:(?:derniers?|dernieres?|passes?|precedents?)\s+)?(jours?|j|semaines?|mois|ans?|annees?|days?|weeks?|months?|years?)\b", m)
     if hit:
         n = max(1, int(hit.group(1)))
@@ -256,6 +259,53 @@ def period_figures(tid: str, per: Dict[str, Any], scope: Optional["S.Scope"] = N
     return {**a, "delta_visits": delta("visits"), "delta_revenue": delta("revenue"), "previous": b, "previous_whole": whole}
 
 
+_MONTHS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
+           "novembre", "décembre")
+
+
+def _long_date(d: date) -> str:
+    return f"{'1er' if d.day == 1 else d.day} {_MONTHS[d.month - 1]} {d.year}"
+
+
+def joined_on(tid: str) -> Optional[date]:
+    """The Paris day this shop came to FidClic: its account, or its first
+    visit when that is older (a shop brought over). None when neither is known."""
+    aware = lambda d: d if d.tzinfo else d.replace(tzinfo=timezone.utc)          # noqa: E731
+    made = (_db.tenants.find_one({"id": tid}, {"_id": 0, "created_at": 1}) or {}).get("created_at")
+    first = (_db.visits.find_one({"tenant_id": tid, "visit_time": {"$type": "date"}}, {"_id": 0, "visit_time": 1},
+                                 sort=[("visit_time", 1)]) or {}).get("visit_time")
+    known = [aware(d).astimezone(PARIS).date() for d in (made, first) if isinstance(d, datetime)]
+    return min(known) if known else None
+
+
+def since_joined(tid: str, per: Dict[str, Any], at: datetime) -> Dict[str, Any]:
+    """A period that starts before the shop came to FidClic (« les 5 dernières
+    années », two months in) is read from that day, and the answer says so
+    (user, 2026-12-09) — not « je ne peux remonter que deux ans », nor a
+    comparison with years nobody was there. `joined` then holds the date. One
+    wholly before it: from that day until now."""
+    day = joined_on(tid)
+    if not day or per["start"].astimezone(PARIS).date() >= day or day > at.astimezone(PARIS).date():
+        return per
+    start = datetime(day.year, day.month, day.day, tzinfo=PARIS).astimezone(timezone.utc)
+    end = per["end"] if per["end"] > start else at
+    until = end.astimezone(PARIS).date()
+    label = f"depuis votre arrivée sur FidClic, le {_long_date(day)}"
+    if until < at.astimezone(PARIS).date():
+        label = f"du {_long_date(day)}, votre arrivée sur FidClic, au {_long_date((end - timedelta(milliseconds=1)).astimezone(PARIS).date())}"
+    return {**per, "label": label, "start": start, "end": end, "prev_start": start - timedelta(microseconds=2),
+            "prev_end": start - timedelta(microseconds=1), "prev_whole_start": None, "prev_whole_end": None, "joined": day}
+
+
+def joined_note(per: Dict[str, Any]) -> Dict[str, Any]:
+    """What the model reads when the period asked starts before that day."""
+    if not per.get("joined"):
+        return {}
+    day = _long_date(per["joined"])
+    return {"arrivee_fidclic": {"le": day, "consigne": f"La période demandée commence avant : dis d'abord « Vous êtes sur "
+                                f"FidClic depuis le {day} », puis les chiffres depuis cette date, sans comparer à avant."}}
+
+
 def prev_dates(per: Dict[str, Any]) -> Dict[str, str]:
     """The first and last day of the period before: what to ask Analyses."""
     day = lambda d: d.astimezone(PARIS).date().isoformat()          # noqa: E731
@@ -273,7 +323,10 @@ def same_hour(per: Dict[str, Any]) -> Optional[str]:
 
 def previous_block(per: Dict[str, Any], whole: Dict[str, Any], cut: Dict[str, Any]) -> Dict[str, Any]:
     """The two figures of the period before, for the model: whole — the one to
-    give, Analyses shows it — and « à la même heure », behind the evolution."""
+    give, Analyses shows it — and « à la même heure », behind the evolution.
+    Nothing to compare with before the shop came to FidClic."""
+    if per.get("joined"):
+        return {}
     until = same_hour(per)
     return {"periode_precedente": {**prev_dates(per), **whole},
             **({"comparaison_a_la_meme_heure": {
@@ -1451,15 +1504,68 @@ def approve(step_id: str, request: Request = None,
 # The chat
 # ---------------------------------------------------------------------------
 INTENTS: List[Tuple[str, Tuple[str, ...]]] = [
-    ("relance_inactifs", ("inactif", "relanc", "revenir", "reviennent")),
-    ("offre_jour", ("week-end", "weekend", "vendredi", "samedi", "dimanche", "ventes")),
-    ("anniversaires", ("anniversaire",)),
-    ("a_risque", ("risque", "partir", "perdre", "habitue")),
-    ("proximite", ("local", "proximite", "quartier", "a cote")),
-    ("seconde_visite", ("nouveau", "deuxieme", "seconde", "2e visite")),
-    ("avis_google", ("avis", "google")),
+    ("relance_inactifs", ("inactif", "inactive", "relanc", "re-engage", "reengage", "revenir", "reviennent", "bring back")),
+    ("offre_jour", ("week-end", "weekend", "vendredi", "samedi", "dimanche", "friday", "saturday", "sunday", "ventes", "sales")),
+    ("anniversaires", ("anniversaire", "birthday")),
+    ("a_risque", ("risque", "partir", "perdre", "habitue", "at risk")),
+    ("proximite", ("local", "proximite", "quartier", "a cote", "nearby")),
+    ("seconde_visite", ("nouveau", "deuxieme", "seconde", "2e visite", "new customer", "new client", "second visit")),
+    ("avis_google", ("avis", "google", "review")),
     ("resultats", ("resultat", "analyse", "performance", "statistique", "chiffre")),
 ]
+
+# A request for an idea — not a question about figures. Only then are the
+# campaign ideas given to the model and their buttons shown (user, 2026-12-09:
+# « les 7 derniers jours » was answered with « relancez vos 284 inactifs »).
+_IDEA = re.compile("|".join((
+    r"\bconseil", r"\bidees?\b", r"\bpropose[rz]?\b", r"\bsugg[eè]", r"\brecommand", r"\bstrateg", r"\bastuces?\b",
+    r"\b(que|quoi|qu est ce que)\b.{0,25}\b(faire|proposer|lancer|offrir|preparer|envoyer)\b",
+    r"\bcomment (puis je |je peux |peut on |on peut |bien |mieux |faire|pourrais je )?"
+    r"(augment|attir|fideli|boost|amelior|rempl|garder|remerci|develop|gagner|ramen|recuper|relanc|reactiv|vendre|reconquer|revenir)",
+    r"\baugmente[rz]?\b", r"\bbooste[rz]?\b", r"\brelance[rz]?\b", r"\breactive[rz]?\b", r"\bramene[rz]?\b", r"\bfideliser\b",
+    r"\bfai(re|s|tes)\b.{0,12}\brevenir\b", r"\bprepare[rz]?\b", r"\bcree[rz]?\b", r"\blance[rz]?\b", r"\boffrir\b",
+    r"\b(gagner|vendre) (plus|davantage)\b", r"\bameliore[rz]?\b",
+    r"\badvice\b", r"\badvise\b", r"\bideas?\b", r"\brecommend", r"\bshould (i|we)\b", r"\bhow (can|could|to) (i|we)?",
+    r"\bhow do (i|we) (?!calculat|count)", r"\bimprove\b", r"\bincrease\b", r"\bboost\b", r"\bbring(ing)?\b.{0,20}\bback\b",
+    r"\bre ?engage\b", r"\bwin back\b", r"\boffer a\b", r"\bretain\b", r"\bcreate\b", r"\blaunch\b", r"\bprepare\b")))
+_WEEKDAYS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche")
+
+
+def _plain(message: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", _fold(message)).strip()
+
+
+def wants_idea(message: str) -> bool:
+    """Does the merchant ask what to do, rather than what happened?"""
+    return bool(_IDEA.search(_plain(message)))
+
+
+def _ideas_for(message: str, by_key: Dict[str, Any]) -> List[str]:
+    """The ideas of the page this request names (« relancer mes inactifs »):
+    they are its answer. [] for a question, or another subject."""
+    if not wants_idea(message):
+        return []
+    m, named = _plain(message), [k for k in _intents(message) if k in by_key]
+    if "seconde_visite" in named and not re.search(r"inacti|relanc", m):
+        named = [k for k in named if k != "relance_inactifs"]        # « faire revenir mes nouveaux clients »
+    if "offre_jour" in named:
+        days = [i for i, w in enumerate(_WEEKDAYS) if w in m]        # « remplir mes mardis » is not the Saturday offer
+        if days and (by_key["offre_jour"].get("cta") or {}).get("day") not in days:
+            named.remove("offre_jour")
+    return named
+
+
+_GAIN = re.compile(r"\b(gain|impact)s?\s+(potentiel|estim[eé])|\bestimated (gain|impact)\b", re.I)
+
+
+def _only_the_question(message: str, reply: Optional[str]) -> Optional[str]:
+    """Takes off « Gain estimé : +47 visites », copied from an earlier answer,
+    when nobody asked what an idea would bring. Never down to nothing."""
+    if not reply or wants_idea(message) or re.search(r"gain|impact|estim|potentiel|rapporte|rapporter|worth", _plain(message)):
+        return reply
+    kept = [x for x in re.split(r"(?<=[.!?])(?=\s)|(?=\n)", reply) if not _GAIN.search(x)]
+    out = "".join(kept).strip()
+    return out or reply
 
 
 def _intents(message: str) -> List[str]:
@@ -1476,7 +1582,7 @@ FACT_PAGES = (
     (("catalogue", "analytics"), "Catalogue produits", ("produit_star",)),
     (("customers", "segmentation"), "Clients", ("clients_total", "clients_inactifs_30j", "clients_a_risque",
                                                 "anniversaires_7j", "nouveaux_une_visite")),
-    (("insights",), "Insights", ("recommandations",)),
+    (("insights",), "Insights", ("recommandations", "idees_deja_affichees")),
     (("campaigns",), "Campagnes", ("campagnes_recentes",)),
 )
 
@@ -1527,16 +1633,20 @@ def _facts(shop, recs: List[Dict[str, Any]], fc: Dict[str, Any],
                                            "moyenne du week-end"}
                                 if (p := max(fc["days"], key=lambda d: d["predicted"], default=None))
                                 else None),
-        "recommandations": [{"cle": r["key"], "titre": r["title"], "clients": r.get("audience"),
-                             "impact": [m["label"] for m in r["metrics"]]} for r in recs[:6]],
+        "recommandations": _ideas_facts(recs[:6]),
         **({"periode_demandee": _period_facts(shop, per)} if per else {}),
     }
+
+
+def _ideas_facts(recs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [{"cle": r["key"], "titre": r["title"], "clients": r.get("audience"),
+             "impact": [m["label"] for m in r["metrics"]]} for r in recs]
 
 
 def _period_facts(shop, per: Dict[str, Any]) -> Dict[str, Any]:
     f = period_figures(shop.tid, per, getattr(shop, "scope", None))
     loc = lambda d: d.astimezone(PARIS).strftime("%d/%m/%Y %H:%M")   # noqa: E731
-    return {"libelle": per["label"], "du": loc(per["start"]), "au": loc(per["end"]),
+    return {"libelle": per["label"], **joined_note(per), "du": loc(per["start"]), "au": loc(per["end"]),
             "visites": f["visits"], "chiffre_affaires_eur": f["revenue"], "panier_moyen_eur": f["basket"],
             "clients_venus": f["clients"], "evolution_visites_pct": f["delta_visits"],
             "evolution_ca_pct": f["delta_revenue"],
@@ -1563,6 +1673,17 @@ _SYSTEM = (
     "FidClic IA retient » (ce que le commerçant t'a dit de lui) : sers-t'en pour comprendre une question "
     "de suite (« et la semaine dernière ? ») et respecte ce qu'il t'a dit ; les chiffres viennent "
     "toujours des données JSON. "
+    "S'il y a « arrivee_fidclic », la période demandée commence avant l'arrivée du commerce sur FidClic : commence "
+    "par « Vous êtes sur FidClic depuis le … », puis donne ce qui est demandé depuis cette date ; ne parle ni de "
+    "limite de deux ans, ni d'une période d'avant sans visite. Les chiffres sont ceux de l'établissement choisi "
+    "dans le menu (« etablissements ») ; pour les comparer ou en citer un autre, lis l'outil « etablissements ». "
+    "Réponds à la question posée et à elle seule. À une question de chiffres, donne les chiffres et ce qu'ils "
+    "disent, puis arrête-toi : pas d'offre, de campagne, de relance, de prévision ni de gain estimé que le "
+    "commerçant n'a pas demandés, et ne reprends pas ceux des messages précédents. Quand il demande un conseil "
+    "ou une idée, construis-la pour SA question (ce jour-là, ce produit, ces clients), à partir des chiffres que "
+    "tu lis : quoi proposer, à qui, quand, et le chiffre qui le justifie ; n'annonce pas de gain chiffré qui "
+    "n'est pas dans les données. « recommandations » sont les idées de la page qui répondent à sa demande ; "
+    "« idees_deja_affichees » sont déjà sous ses yeux : ne les répète pas, sauf s'il en parle. "
     "Reprends les mots du commerçant tels quels : un nom de statistique, de client ou de produit "
     "(« impact fidclic », « fidclic impact », « CA FidClic ») désigne ce qu'il désigne, même écrit dans "
     "le désordre ou en anglais ; ne le remplace pas par une autre question. "
@@ -1576,7 +1697,7 @@ _SYSTEM = (
 )
 
 
-def _fallback(intents: List[str], facts: Dict[str, Any], recs_by_key: Dict[str, Any]) -> str:
+def _fallback(intents: List[str], facts: Dict[str, Any], recs_by_key: Dict[str, Any], idea: bool = True) -> str:
     """An answer from the facts alone, when the model cannot be reached."""
     parts = []
     locked = facts.get("acces_limite") or []
@@ -1600,9 +1721,13 @@ def _fallback(intents: List[str], facts: Dict[str, Any], recs_by_key: Dict[str, 
                       else "la période précédente")
             if p.get("comparaison_a_la_meme_heure"):
                 versus += " à la même heure"
+            if p.get("arrivee_fidclic"):
+                line = f"Vous êtes sur FidClic depuis le {p['arrivee_fidclic']['le']}. {line}"
             parts.append(line + (f" ({'+' if ev >= 0 else ''}{ev} % vs {versus})." if ev is not None else "."))
         elif r:
             parts.append(f"{r['title']} : impact estimé {', '.join(m['label'] for m in r['metrics'])}.")
+    if not parts and not idea:            # a question: no unrelated idea in place of its answer
+        return "Je n'arrive pas à répondre à cette question pour le moment. Reposez-la dans un instant."
     if not parts:
         top = list(recs_by_key.values())[:2]
         parts = ([f"Ma priorité pour vous : {top[0]['title'].lower()}."] if top else
@@ -1731,14 +1856,29 @@ def answer(token_data: TokenData, request, message: str, record: bool = True) ->
     by_key = {r["key"]: r for r in _for(token_data, _library(shop))} if "insights" in pages else {}
     fc = forecast_week(shop)
     per = period_of(message, shop.at)
+    if per["explicit"]:
+        per = since_joined(tid, per, shop.at)
     facts = _facts(shop, recs, fc, per)
+    # The page's ideas are given only to a request that names them; any other
+    # request for an idea knows which ones it must not repeat.
+    named, idea = _ideas_for(message, by_key), wants_idea(message)
+    facts.pop("recommandations", None)
+    if named:
+        facts["recommandations"] = _ideas_facts([by_key[k] for k in named])
+    if idea:
+        facts["idees_deja_affichees"] = [r["title"] for r in recs if r["key"] not in named][:9]
     used = shop.used
-    if scope.ids is not None:
+    from features import team_access as TA
+    mine = [x["name"] for x in TA.stores(tid) if x["id"] in (S.resolve(token_data, None, requested=S.ALL).ids or [x["id"]])]
+    if len(mine) > 1:                    # the menu's choice, and what can be compared (« compare mes 3 établissements »)
+        facts["etablissements"] = {"choisi_dans_le_menu": scope.describe()["label"], "du_commerce": mine}
+    elif scope.ids is not None:
         facts["etablissements"] = scope.describe()["label"]
     facts["campagnes_recentes"] = [{"modele": k, "le": v["at"].date().isoformat(), "statut": v["status"]}
                                    for k, v in used.items()]
     facts = _limit_facts(facts, pages)
-    intents = _intents(message)
+    # an idea's button, and its line without the model, only when it is asked for
+    intents = named + (["resultats"] if "resultats" in _intents(message) else [])
     # « et aujourd'hui ? » asks for the figures even without « chiffres »
     if per["explicit"] and "resultats" not in intents:
         intents.insert(0, "resultats")
@@ -1770,8 +1910,11 @@ def answer(token_data: TokenData, request, message: str, record: bool = True) ->
                     + (" Pour ce qui est dans « acces_limite », dis que ce compte n'y a pas accès."
                        if facts.get("acces_limite") else "")
                     + f"\n\nQuestion du commerçant : {CM.scrub(message)}")
+            # an explained figure is kept whole: the rule of « le gain estimé » names the ideas it explains
             reply = _with_tools(token_data, request, scope, base, sources,
-                                [{"outil": "calcul", "args": {"statistique": message}, "resultat": {"calculs": CT._clean(calc)}}] if calc else None)
+                                 [{"outil": "calcul", "args": {"statistique": message}, "resultat": {"calculs": CT._clean(calc)}}] if calc else None)
+            if not calc:
+                reply = _only_the_question(message, reply)
         except Exception as exc:
             print(f"copilot: chat model failed ({exc})")
             reply = None
@@ -1789,7 +1932,7 @@ def answer(token_data: TokenData, request, message: str, record: bool = True) ->
     if how:                                      # « comment… ? / où… ? »: the page, not the figures
         reply, source = how["reply"], "facts"
     elif not (reply or "").strip():
-        reply, source = _fallback(intents, facts, by_key), "facts"
+        reply, source = _fallback(intents, facts, by_key, idea), "facts"
         if remembered and not view_by:
             reply = f"C'est noté : « {CM.scrub(remembered)} ». Vous le retrouvez dans « Ce que FidClic IA retient ». {reply}"
     if remembered and view_by:

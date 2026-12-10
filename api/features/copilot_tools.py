@@ -98,9 +98,23 @@ def _date_arg(v: Any, name: str) -> date:
     raise ToolError(f"« {name} » doit être une date AAAA-MM-JJ.")
 
 
-def _period(args: Dict[str, Any], now: datetime) -> Dict[str, Any]:
+def _period(args: Dict[str, Any], now: datetime, tid: Optional[str] = None) -> Dict[str, Any]:
     """{label, start, end, prev_start, prev_end}: « du » / « au » dates, or a
-    period in words (« ce mois », « 7 derniers jours »…), 30 days by default."""
+    period in words (« ce mois », « 7 derniers jours »…), 30 days by default.
+    One asked from before the shop came to FidClic starts that day (`tid`)."""
+    from features import copilot as K
+    day = K.joined_on(tid) if tid and _has_period(args) else None
+    if day and args.get("du"):
+        a, b = _date_arg(args.get("du"), "du"), _date_arg(args.get("au") or args.get("du"), "au")
+        if a < day and a <= b:                # years before it: no « 730 jours au plus », its own dates
+            paris = datetime(a.year, a.month, a.day, tzinfo=PARIS).astimezone(timezone.utc)
+            end = min(datetime(b.year, b.month, b.day, 23, 59, 59, 999999, tzinfo=PARIS).astimezone(timezone.utc), now)
+            return K.since_joined(tid, {"label": "", "start": paris, "end": end}, now)
+    per = _asked_period(args, now)
+    return K.since_joined(tid, per, now) if day else per
+
+
+def _asked_period(args: Dict[str, Any], now: datetime) -> Dict[str, Any]:
     from features import copilot as K
     if args.get("du") or args.get("au"):
         a = _date_arg(args.get("du") or args.get("au"), "du")
@@ -149,7 +163,9 @@ def _year_before(per: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _iso_range(per: Dict[str, Any]) -> Dict[str, str]:
-    return {"du": per["start"].astimezone(PARIS).date().isoformat(), "au": per["end"].astimezone(PARIS).date().isoformat()}
+    from features import copilot as K
+    return {"du": per["start"].astimezone(PARIS).date().isoformat(), "au": per["end"].astimezone(PARIS).date().isoformat(),
+            **K.joined_note(per)}
 
 
 def _stores(tid: str) -> Dict[str, str]:
@@ -192,7 +208,7 @@ class Ctx:
 
 def t_chiffres(c: Ctx, args: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str]]:
     from features import copilot as K
-    per = _period(args, c.now)
+    per = _period(args, c.now, c.tid)
     f = K.period_figures(c.tid, per, c.scope)
     new = _db.customers.count_documents({**S.customer_filter(c.scope), "created_at": {"$gte": per["start"], "$lte": per["end"]}})
     out = {"periode": per["label"], **_iso_range(per), "visites": f["visits"], "chiffre_affaires_eur": f["revenue"],
@@ -200,8 +216,11 @@ def t_chiffres(c: Ctx, args: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, 
            "evolution_visites_pct": f["delta_visits"], "evolution_ca_pct": f["delta_revenue"],
            **K.previous_block(per, *({"visites": x["visits"], "chiffre_affaires_eur": x["revenue"],
                                       "panier_moyen_eur": x["basket"]} for x in (f["previous_whole"], f["previous"])))}
-    if args.get("comparer_annee"):
-        y = _year_before(per)
+    y = _year_before(per) if args.get("comparer_annee") else None
+    day = K.joined_on(c.tid) if y else None
+    if y and day and y["end"].astimezone(PARIS).date() < day:
+        out["annee_precedente"] = {"note": f"Pas encore sur FidClic : le commerce y est depuis le {K._long_date(day)}."}
+    elif y:
         fy = K.period_figures(c.tid, y, c.scope)
         out["annee_precedente"] = {**_iso_range(y), "visites": fy["visits"], "chiffre_affaires_eur": fy["revenue"],
                                    "panier_moyen_eur": fy["basket"]}
@@ -214,7 +233,7 @@ def _span(c: Ctx, per: Dict[str, Any]):
 
 
 def t_affluence(c: Ctx, args: Dict[str, Any]):
-    per = _period(args, c.now)
+    per = _period(args, c.now, c.tid)
     tot = _span(c, per)[0]
     days, _dates = tot.by_weekday()
     hours = tot.by_hour()
@@ -227,29 +246,42 @@ def t_affluence(c: Ctx, args: Dict[str, Any]):
             {"label": f"Affluence ({per['label']})", "to": "/dashboard/analytics"})
 
 
+class _AtStore:
+    """A request made from one establishment: what its rights are read with."""
+    def __init__(self, sid: str):
+        self.headers, self.query_params = {S.HEADER: sid, S.HEADER.lower(): sid}, {}
+
+
 def t_etablissements(c: Ctx, args: Dict[str, Any]):
-    from features import copilot as K
-    per = _period(args, c.now)
-    names = _stores(c.tid)
-    ids = c.scope.ids if c.scope.ids is not None else list(names)
-    rows = []
-    for sid in ids[:20]:
+    """Every establishment of the account, side by side — whatever the menu
+    shows: « compare mes 3 établissements » was told there was only one (user,
+    2026-12-09). Only those whose Analyses this account may read."""
+    from features import copilot as K, role_perms as RP, team_access as TA
+    per = _period(args, c.now, c.tid)
+    rows, locked = [], []
+    for st in TA.stores(c.tid)[:20]:
+        sid = st["id"]
         try:
-            sc = S.resolve(c.token, c.request, requested=sid)
+            sc = S.resolve(c.token, None, requested=sid)
         except Exception:
             continue
-        if sc.ids != [sid]:                  # an establishment this account may not see
+        if sc.ids is not None and sc.ids != [sid]:       # not one of this account's
+            continue
+        if not RP.may(c.token, "analytics", "view", _AtStore(sid)):
+            locked.append(st["name"])
             continue
         f = K.period_figures(c.tid, per, sc)
-        rows.append({"nom": names.get(sid, sid), "visites": f["visits"], "chiffre_affaires_eur": f["revenue"],
+        rows.append({"nom": st["name"], "visites": f["visits"], "chiffre_affaires_eur": f["revenue"],
                      "panier_moyen_eur": f["basket"], "clients_venus": f["clients"],
                      "evolution_ca_pct": f["delta_revenue"]})
-    return ({"periode": per["label"], **_iso_range(per), "etablissements": rows},
-            {"label": f"Établissements ({per['label']})", "to": "/dashboard/analytics"})
+    out = {"periode": per["label"], **_iso_range(per), "etablissements": rows}
+    if locked:
+        out["acces_ferme"] = locked
+    return out, {"label": f"Établissements ({per['label']})", "to": "/dashboard/analytics"}
 
 
 def t_produits(c: Ctx, args: Dict[str, Any]):
-    per = _period(args, c.now)
+    per = _period(args, c.now, c.tid)
     k = max(1, min(LIST_MAX, int(args.get("nombre") or 10)))
     cur, prev = _span(c, per)
     before = {p["name"]: p for p in prev.top_products(200)}
@@ -408,7 +440,7 @@ def t_sources(c: Ctx, args: Dict[str, Any]):
     (services/sources): a deleted client is in no count."""
     from services import sources as SRC
     people = _people(c.scope)
-    per = _period(args, c.now) if _has_period(args) else None
+    per = _period(args, c.now, c.tid) if _has_period(args) else None
     if per:
         people = _signed_up_in(people, per)
     counts: Dict[str, int] = {}
@@ -460,7 +492,7 @@ def t_clients_top(c: Ctx, args: Dict[str, Any]):
         if crit == "points":
             raise ToolError("Les points sont le solde de la carte, pas ce qui s'est passé sur une période : "
                             "sans « periode », ou critère visites / depense.")
-        per = _period(args, c.now)
+        per = _period(args, c.now, c.tid)
         sales = CP._period_sales(c.tid, c.scope, (per["start"], per["end"]))
         came = [p for p in people if p["id"] in sales]
         if crit == "visites":
@@ -514,7 +546,7 @@ def t_cartes_wallet(c: Ctx, args: Dict[str, Any]):
 def t_campagnes(c: Ctx, args: Dict[str, Any]):
     from features import campaigns_page as CPG
     from features import temoin as T
-    per = _period(args, c.now)
+    per = _period(args, c.now, c.tid)
     rows = CPG._sent_between(c.tid, per["start"], per["end"], S.customer_ids(c.scope), c.scope)
     rows.sort(key=lambda x: _aware(x.get("sent_at")) or c.now, reverse=True)
     out = []
@@ -567,7 +599,7 @@ def t_automatisations(c: Ctx, args: Dict[str, Any]):
 
 def t_parrainage(c: Ctx, args: Dict[str, Any]):
     from features import referrals as RF
-    per = _period(args, c.now)
+    per = _period(args, c.now, c.tid)
     rows = RF._rows_between(c.tid, per["start"], per["end"], S.customer_ids(c.scope))
     tally = Counter(r.get("referrer_customer_id") for r in rows if r.get("referrer_customer_id"))
     names = {p["id"]: p.get("name") or "" for p in _db.customers.find({"tenant_id": c.tid, "id": {"$in": list(tally)}},
@@ -578,7 +610,7 @@ def t_parrainage(c: Ctx, args: Dict[str, Any]):
 
 
 def t_recompenses(c: Ctx, args: Dict[str, Any]):
-    per = _period(args, c.now)
+    per = _period(args, c.now, c.tid)
     rows = list(_db.rewards_redeemed.find({"tenant_id": c.tid, "redeemed_at": {"$gte": per["start"], "$lte": per["end"]},
                                            **S.visit_filter(c.scope)}, {"_id": 0, "reward_name": 1}))
     by = Counter((r.get("reward_name") or "Récompense") for r in rows)
@@ -602,7 +634,7 @@ def t_impact_fidclic(c: Ctx, args: Dict[str, Any]):
     from features import copilot as K
     from features import fidclic_impact as FI
     from features import visit_days as VD
-    per = _period(args, c.now)
+    per = _period(args, c.now, c.tid)
     windows = [(per["start"], per["end"]), (per["prev_start"], per["prev_end"])]
     if per.get("prev_whole_end"):
         windows.append((per.get("prev_whole_start") or per["prev_start"], per["prev_whole_end"]))
@@ -682,7 +714,7 @@ TOOLS: Dict[str, Tool] = {
     "affluence": Tool(t_affluence, ("analytics",), "Analyses",
                       f"jours et heures les plus chargés ; {_P}"),
     "etablissements": Tool(t_etablissements, ("analytics",), "Analyses",
-                           f"les chiffres de chaque établissement, pour les comparer ; {_P}"),
+                           f"les chiffres de chacun des établissements du commerce, pour les comparer ou en citer un autre que celui du menu ; {_P}"),
     "produits": Tool(t_produits, ("catalogue", "analytics"), "Catalogue",
                      f"produits et services les plus vendus (ventes, CA, période d'avant) ; {_P} ; « nombre » (10 par défaut)"),
     "produits_retour": Tool(t_produits_retour, ("analytics",), "Analyses",
