@@ -353,6 +353,9 @@ def _apply_sale(conn: Dict[str, Any], adapter, t: Dict[str, Any]) -> str:
         if not _tenant_ok(conn["tenant_id"]):
             return _finish(t, "not_applied", reason="plan")
         cust = _find_card(conn, adapter, t.get("customer_id"), t.get("customer_ref"))
+        if not cust and getattr(adapter, "till_page", False):     # the card scanned on FidClic's page in the till
+            from features import pos_till as _till
+            cust = _till.card_of_order(conn, t)
         if not cust:
             return _finish(t, "unmatched", customer_id=None, refunded_amount=back or None)
         ext = f"{t['provider']}:{t['ticket_id']}"
@@ -370,7 +373,11 @@ def _apply_sale(conn: Dict[str, Any], adapter, t: Dict[str, Any]) -> str:
         if vid:
             _db.visits.update_one({"id": vid}, {"$set": {"source": "pos", "pos_provider": t["provider"], "pos_ticket_id": t["ticket_id"]}})
         _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"last_ticket_at": _now()}})
-        reward_extra = _reward_at_till(conn, adapter, t, cust)
+        if getattr(adapter, "till_page", False):
+            from features import pos_till as _till
+            reward_extra = _till.reward_of_order(conn, t, cust)
+        else:
+            reward_extra = _reward_at_till(conn, adapter, t, cust)
         status = "matched"
         back = _refunded(conn["tenant_id"], t["provider"], t["ticket_id"])  # a refund that came while the visit was being made
         if back > 0:
@@ -936,6 +943,7 @@ def _conn_out(c: Dict[str, Any]) -> Dict[str, Any]:
             "customers_linked": _db.pos_customer_links.count_documents({"conn_id": c["id"]}),
             "today": {"tickets": _db.pos_tickets.count_documents(tick),
                       "matched": _db.pos_tickets.count_documents({**tick, "status": "matched"})},
+            "till_page": bool(getattr(POS.get(c["provider"]), "till_page", False)),
             "reward": {"on": bool((c.get("reward") or {}).get("on")),
                        "value_eur": (c.get("reward") or {}).get("value_eur"),
                        "label": (c.get("reward") or {}).get("label"),
@@ -1141,7 +1149,8 @@ def set_reward(conn_id: str, body: Dict[str, Any] = Body(...), token_data: Token
     if conn.get("status") != "connected":
         raise _err(409, "not_connected", "La caisse n'est pas connectée.")
     adapter = POS.get(conn["provider"])
-    if not getattr(adapter, "till_rewards", False):
+    page = getattr(adapter, "till_page", False)          # Zelty: FidClic's own page takes it off the order
+    if not page and not getattr(adapter, "till_rewards", False):
         raise _err(409, "no_till_rewards", "Cette caisse ne sait pas appliquer la récompense automatiquement.")
     if not isinstance(body, dict) or not isinstance(body.get("on"), bool):
         raise _err(400, "bad_body", "Précisez on: true/false.")
@@ -1156,10 +1165,11 @@ def set_reward(conn_id: str, body: Dict[str, Any] = Body(...), token_data: Token
             if not (0 < value <= MAX_REWARD_EUR) or value != value:
                 raise _err(400, "reward_value", f"La valeur doit être entre 0,01 et {MAX_REWARD_EUR:.0f} €.")
             label = str(body.get("label") or conf.get("label") or "Récompense fidélité").strip()[:60] or "Récompense fidélité"
-            token = _token(conn)
-            if not conf.get("group_id"):
-                conf["group_id"] = adapter.create_group(token, f"FidClic — Récompense disponible")
-            conf.update(adapter.ensure_reward_catalog(token, conf, label=label, amount_eur=value))
+            if not page:
+                token = _token(conn)
+                if not conf.get("group_id"):
+                    conf["group_id"] = adapter.create_group(token, f"FidClic — Récompense disponible")
+                conf.update(adapter.ensure_reward_catalog(token, conf, label=label, amount_eur=value))
             conf.update({"on": True, "value_eur": round(value, 2), "label": label, "updated_at": _now()})
         else:
             if conf.get("rule_id"):
@@ -1208,6 +1218,8 @@ def disconnect(conn_id: str, token_data: TokenData = Depends(require_role(OWNER)
     if c.get("status") == "disconnected":
         return {"ok": True}
     _db.pos_connections.update_one({"id": conn_id}, {"$set": {"status": "disconnecting", "disconnect_requested_at": _now(), "error": None}})
+    from features import pos_till
+    pos_till.unpair_all(conn_id)
     try:
         import server as core
         core.log_audit("pos.disconnect", actor=token_data.email, actor_type="user", tenant_id=token_data.tenant_id, target=conn_id,

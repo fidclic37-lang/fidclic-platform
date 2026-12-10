@@ -92,6 +92,8 @@ class ZeltyAdapter:
     key_connect = True            # the owner pastes the key Zelty's Marketplace gives
     oauth = False                 # no « Connecter » link: the key is the only way in
     customers = True              # FidClic's cards become Zelty customers (remote_id = card code)
+    till_page = True              # FidClic's page opens inside Zelty (« Fidélité »): features/pos_till.py
+    timeout = TIMEOUT_S
     signs_per_connection = True   # each connection's own webhook secret
     sig_header = "X-Zelty-Hmac-Sha256"
     catchup_hours = 3             # Zelty never retries a webhook: the tick reads the last 3 hours again
@@ -119,7 +121,7 @@ class ZeltyAdapter:
         if token:
             headers["Authorization"] = "Bearer " + token
         try:
-            r = httpx.request(method, self.base + path, headers=headers, json=json, params=params, timeout=TIMEOUT_S,
+            r = httpx.request(method, self.base + path, headers=headers, json=json, params=params, timeout=self.timeout,
                               follow_redirects=False)
         except Exception as e:
             raise PosError(f"Zelty injoignable : {type(e).__name__}", code="unreachable")

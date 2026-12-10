@@ -68,6 +68,7 @@ MODULES = [
     "features.plan_limits",
     "features.merchant_api",
     "features.pos_connectors",       # caisse connectors (Square first): tickets in, cards out
+    "features.pos_till",             # FidClic's page inside the caisse (Zelty « Fidélité »)
     "features.referrals",
     "features.happy_hour",
     "features.reviews",
