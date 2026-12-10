@@ -516,6 +516,11 @@ def t_clients_top(c: Ctx, args: Dict[str, Any]):
 WALLET_KEYS = {"apple": "apple_wallet", "google": "google_wallet", "samsung": "samsung_wallet",
                "removed": "retiree", "downloaded_not_registered": "telechargee_jamais_installee",
                "never_added": "jamais_ajoutee"}
+# the words the owner reads: « Wallet » is never alone (user, 2026-12-10: « the
+# remaining customers have their cards in Apple Wallet: Google Wallet: 163 »)
+WALLET_NAMES = {"apple_wallet": "Apple Wallet (iPhone)", "google_wallet": "Google Wallet (Android)", "samsung_wallet": "Samsung Wallet",
+                "telechargee_jamais_installee": "Carte téléchargée mais jamais installée", "retiree": "Carte retirée du téléphone",
+                "jamais_ajoutee": "Carte jamais ajoutée au téléphone"}
 
 
 def t_cartes_wallet(c: Ctx, args: Dict[str, Any]):
@@ -532,8 +537,11 @@ def t_cartes_wallet(c: Ctx, args: Dict[str, Any]):
         s = WP.link_state(p, registered=registered, google_objs=gobjs)
         out[WALLET_KEYS[s["wallet"] if s["linked"] else s["reason"]]] += 1
     return ({"total_clients": len(people), "cartes": out,
-             "lecture": "apple_wallet = sur un iPhone, mises à jour automatiques ; retiree = retirée du Wallet ; "
-                        "telechargee_jamais_installee = carte Apple téléchargée mais jamais installée sur un iPhone"},
+             "a_ecrire": [{"ou": name, "clients": out[k]} for k, name in WALLET_NAMES.items()],
+             "lecture": "chaque client est dans UNE SEULE ligne de « a_ecrire » ; reprends ces noms tels quels, une ligne par cas, et "
+                        "n'écris jamais « Wallet » tout court. Si la question porte sur un seul Wallet, donne son chiffre, puis "
+                        "« Les N autres clients : » et leurs lignes — ces autres clients n'ont PAS leur carte dans ce Wallet. "
+                        "Le commerçant retrouve ces clients en tapant par exemple « Apple Wallet » dans la recherche de la page Clients."},
             {"label": "Cartes Wallet", "to": "/dashboard/customers"})
 
 

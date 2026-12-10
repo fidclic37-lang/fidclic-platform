@@ -81,7 +81,7 @@ FIELDS: Dict[str, str] = {
     "recompenses_utilisees": "rewards_used", "par_recompense": "rewards_used", "filleuls": "parrainages",
     "parrainages": "parrainages", "campagnes_recues": "reach", "destinataires": "reach",
     "taux_ouverture_pct": "open_rate", "ouverture_pct": "open_rate", "part_pct": "sources",
-    "cartes": "cartes_wallet", "total_clients": "clients", "sources.total": "clients", "clients_chercher.total": "clients",
+    "cartes": "cartes_wallet", "a_ecrire.clients": "cartes_wallet", "total_clients": "clients", "sources.total": "clients", "clients_chercher.total": "clients",
     "montant_eur": "revenue", "depense_eur": "ltv_total", "clients_segment.nombre": "segmentation", "campagnes.nombre": "campaigns_sent",
     "messages_automatiques_recus": "auto:reached", "gain_estime_eur": "effect", "gain_mesure_eur": "effect",
     "clients_en_plus_estimes": "effect", "automatisations.envois": "auto:reached", "clients_touches": "auto:reached",
@@ -440,6 +440,15 @@ def _jours(c: Ctx) -> List[str]:
     return [f"{WD[d]} : {_pl(days[d], 'visite')}" for d in sorted(days)]
 
 
+def _du_site(c: Ctx) -> List[str]:
+    from services import sources as SRC
+    people = c.shop.people
+    n = sum(1 for p in people if SRC.key_of(p) == "website")
+    if not people:
+        return []
+    return [f"{_pl(n, 'client')} « Site web » sur {len(people)}, soit {_n(n * 100 / len(people))} %."]
+
+
 LIVE: Dict[str, Callable[[Ctx], List[str]]] = {
     "frequentation": _frequentation, "prevision": _prevision, "gain_estime": _gain, "opportunite": _gain,
     "basket": lambda c: _figures(c, "basket"), "revenue": lambda c: _figures(c, "revenue"),
@@ -448,7 +457,7 @@ LIVE: Dict[str, Callable[[Ctx], List[str]]] = {
     "inactive": _inactifs, "loyal": _fideles, "clients": lambda c: [f"{_pl(len(c.shop.people), 'client')} avec une carte."],
     "a_risque": _count("_at_risk"), "une_visite": _count("_one_timers"), "anniversaires": _count("_birthdays", 7),
     "meilleur_jour": _meilleur, "goal": _objectif, "objectif_manque": _objectif, "fidclic": _impact, "impact": _impact,
-    "croissance": _croissance, "new_clients": _nouveaux, "weekdays": _jours,
+    "croissance": _croissance, "new_clients": _nouveaux, "weekdays": _jours, "source_site_web": _du_site,
 }
 
 

@@ -75,6 +75,8 @@ SEGMENTS: List[Dict[str, str]] = [
 def init(db):
     global _db
     _db = db
+    from features import client_search
+    client_search.init(db)
     try:
         _db.customers.create_index([("tenant_id", 1), ("created_at", -1)])
     except Exception:
@@ -390,6 +392,8 @@ FIELDS = {"_id": 0, "id": 1, "name": 1, "email": 1, "phone": 1, "tier": 1, "visi
           # the card's meter, apart from visits (QA R5 F22): stamps on the
           # current card, those added by hand and those of a paper card
           "visits_at_last_redemption": 1, "stamps_adjusted": 1, "paper_stamps": 1,
+          # where the card is, for the search (features/client_search)
+          "apple_downloaded_at": 1, "samsung_added_at": 1, "samsung_removed_at": 1, "branch_id": 1,
           # what FidClic IA learned from the visits (features/client_brain);
           # the shop, for its « 1ère visite » window (features/brain_detectors)
           "brain": 1, "tenant_id": 1}
@@ -674,9 +678,16 @@ def _filtered(rows: List[Dict[str, Any]], at: datetime, shop_avg: float, local_i
               joined_bounds: Optional[Tuple[datetime, datetime]] = None,
               last_bounds: Optional[Tuple[datetime, datetime]] = None,
               age_min: Optional[float] = None, age_max: Optional[float] = None,
-              age_band: str = "", birthdays: Optional[Dict[str, int]] = None) -> List[Dict[str, Any]]:
+              age_band: str = "", birthdays: Optional[Dict[str, int]] = None,
+              told: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """`told`: a list that receives how the search was understood."""
     rules = rules if rules is not None else R.defaults()
     out = []
+    # what is typed: a person, or any word of their details (features/client_search)
+    from features import client_search as CSE
+    typed = CSE.Search(search, rows, at, shop_avg, local_ids, rules) if (search or "").strip() else None
+    if typed and told is not None:
+        told.extend(typed.read)
     x = extra or {}
     # Segment and Statut take several values now (user, 2026-10-20): a client
     # matching ANY of the chosen ones is kept.
@@ -693,7 +704,6 @@ def _filtered(rows: List[Dict[str, Any]], at: datetime, shop_avg: float, local_i
         if hi is not None:
             age_max = hi if age_max is None else min(age_max, hi)
     subscribed = x.get("_subscribed") if x.get("notif") in ("oui", "non") else None
-    needle = (search or "").strip().lower()
     # « Source » (services/sources): the clients who came by one channel —
     # Analyses and the Tableau de bord open their bars here.
     from services import sources as SRC
@@ -737,10 +747,8 @@ def _filtered(rows: List[Dict[str, Any]], at: datetime, shop_avg: float, local_i
                 continue
             if age_max is not None and age > age_max:
                 continue
-        if needle:
-            hay = f"{c.get('name') or ''} {c.get('email') or ''} {c.get('phone') or ''} {c.get('barcode_id') or ''}".lower()
-            if needle not in hay:
-                continue
+        if typed and not typed.match(c):
+            continue
         if x:
             visits = int(c.get("visits") or 0)
             spent = float(c.get("total_amount_paid") or 0)
@@ -1006,7 +1014,7 @@ def list_page(
                      joined_bounds=_paris_day_bounds(joined_from, joined_to),
                      last_bounds=_paris_day_bounds(last_from, last_to),
                      age_min=_num_or_none(age_min), age_max=_num_or_none(age_max), age_band=age_band,
-                     birthdays=birthdays)
+                     birthdays=birthdays, told=(told := []))
 
     # « Ventes du … au … »: only the clients who came on those days, and the
     # columns say what they did THEN.
@@ -1033,6 +1041,7 @@ def list_page(
                  for c in window],
         "total": total, "page": page, "per_page": per_page,
         "pages": max(1, math.ceil(total / per_page)),
+        "search_read": told,                # how the search was understood
         # the strip above the table: that period in one line
         "period": _period_summary(sales, sales_from, sales_to, rows, per_client) if sales else None,
     }

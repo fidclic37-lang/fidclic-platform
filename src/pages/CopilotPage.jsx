@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import { ownerAPI } from '../lib/api';
 import ChatVote from '../components/ChatVote';
+import ChatText from '../components/ChatText';
+import { looksFrench } from '../lib/chatText';
 import { useAuth } from '../contexts/AuthContext';
 import { useBranch } from '../contexts/BranchContext';
 import RecoLastResult, { RecoWhy } from '../components/RecoLastResult';
@@ -394,9 +396,10 @@ export default function CopilotPage() {
         {messages.map((m, i) => (
           m.role === 'user' ? (
             <div key={i} className="flex flex-col items-end">
-              {/* the merchant's own words, as typed: never re-translated (« impact fidclic » came back
-                  « fidclic impact » in English, 2026-12-09) */}
-              <span data-testid="chat-user-message" translate="no" className={`notranslate max-w-[85%] rounded-2xl rounded-tr-md px-3.5 py-2 text-[12.5px] ${m.forgotten ? 'bg-[#CBD5E1] text-[#334155]' : 'bg-[#2F6BFF] text-white'}`}>{m.text}</span>
+              {/* the merchant's own words. French: they follow the page's language, like the answer (2026-12-10);
+                  any other: as typed (« impact fidclic » came back « fidclic impact » in English, 2026-12-09) */}
+              <span key={looksFrench(m.text) ? 'fr' : 'typed'} data-testid="chat-user-message" translate={looksFrench(m.text) ? undefined : 'no'}
+                    className={`${looksFrench(m.text) ? '' : 'notranslate '}max-w-[85%] rounded-2xl rounded-tr-md px-3.5 py-2 text-[12.5px] ${m.forgotten ? 'bg-[#CBD5E1] text-[#334155]' : 'bg-[#2F6BFF] text-white'}`}>{m.text}</span>
               {/* a fact deleted from « Ce que FidClic IA retient »: the model no longer reads this message */}
               {m.forgotten && <span data-testid="chat-forgotten" className="mt-0.5 text-[10.5px] text-[#94A3B8]">Oublié par FidClic IA</span>}
             </div>
@@ -404,12 +407,12 @@ export default function CopilotPage() {
             <div key={i} className="flex items-start gap-2.5">
               <img src="/copilot/robot-avatar.webp" alt="" className="h-8 w-8 shrink-0 object-contain" />
               <div className="min-w-0 max-w-[88%]">
-                <div className="whitespace-pre-line rounded-2xl rounded-tl-md bg-[#EEF3FF] px-3.5 py-2.5 text-[12.5px] leading-snug text-[#1E293B]">{m.text}</div>
+                <div className="rounded-2xl rounded-tl-md bg-[#EEF3FF] px-3.5 py-2.5 text-[12.5px] leading-snug text-[#1E293B]"><ChatText text={m.text} /></div>
                 {/* what FidClic IA read to answer (api/features/copilot_tools.py), each a link to its page */}
                 {m.sources?.length > 0 && (
                   <p data-testid="chat-sources" className="mt-1 text-[11px] leading-snug text-[#64748B]">
                     J'ai consulté :{' '}
-                    {m.sources.map((src, j) => (
+                    {m.sources.filter((x, n, all) => all.findIndex((y) => y.label === x.label) === n).map((src, j) => (
                       <React.Fragment key={j}>
                         {j > 0 && ' · '}
                         {src.to ? <Link to={src.to} className="font-semibold text-[#2F6BFF] hover:underline">{src.label}</Link>

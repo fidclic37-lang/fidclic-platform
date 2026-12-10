@@ -131,7 +131,7 @@ def main():
     check("a deleted client is out", "gone" not in {r["id"] for r in got["rows"]})
     check("another shop's client is out", "rival" not in {r["id"] for r in got["rows"]})
     check("a search that matches nobody gives 0, never someone else",
-          listed("segment=birthday&search=birthdays")["total"] == 0)
+          listed("segment=birthday&search=zzzzz")["total"] == 0)
     check("a search and the filter together narrow", {r["id"] for r in listed("segment=birthday&search=Client%20iso")["rows"]} == {"iso"})
     check("several segments: any of them", "nope" in {r["id"] for r in listed("segment=birthday,vip")["rows"]})
 

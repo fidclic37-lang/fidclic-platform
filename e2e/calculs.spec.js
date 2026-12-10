@@ -78,7 +78,7 @@ test.describe('Copilote', () => {
     const box = page.getByPlaceholder(/question|Posez|Écrivez/i).first();
     await box.fill(`how did u count ${shown} visits as average of weekends`);
     await box.press('Enter');
-    const said = page.locator('.whitespace-pre-line').last();
+    const said = page.getByTestId('chat-answer').last();
     await expect(said).toContainText('Fréquentation moyenne par jour', { timeout: 90_000 });
     await expect(said).toContainText('Chez vous');
     await expect(said).toContainText(/samedi|vendredi/);
