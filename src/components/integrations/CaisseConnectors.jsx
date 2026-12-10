@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, AlertTriangle, Loader2, RotateCw, Unplug, Store, ExternalLink, KeyRound, Gift } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Loader2, RotateCw, Unplug, Store, ExternalLink, KeyRound, Gift, TabletSmartphone } from 'lucide-react';
 import { ownerAPI } from '../../lib/api';
 
 /* Paramètres › API & Intégrations › Caisse (api/features/pos_connectors.py).
@@ -53,7 +53,7 @@ function RewardBlock({ c, canEdit, busy, act }) {
   const r = c.reward || {};
   const [value, setValue] = useState(r.value_eur ?? '');
   const [label, setLabel] = useState(r.label || 'Récompense fidélité');
-  if (c.provider !== 'square' || c.status !== 'connected') return null;
+  if ((c.provider !== 'square' && !c.till_page) || c.status !== 'connected') return null;
   const save = (on) => act(`reward-${c.id}`, () => ownerAPI.posSetReward(c.id, on
     ? { on: true, value_eur: parseFloat(String(value).replace(',', '.')), label }
     : { on: false }),
@@ -63,7 +63,7 @@ function RewardBlock({ c, canEdit, busy, act }) {
       <p className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[#0B1C3F]"><Gift size={15} /> Récompense à la caisse
         {r.on && <span className="ml-1 rounded-md bg-[#E7F7EE] px-2 py-0.5 text-[11.5px] font-semibold text-[#0F8B58]">Activée</span>}
       </p>
-      <p className="mt-1 text-[12.5px] text-[#64748B]">Quand un client scanné a une récompense, la caisse la déduit toute seule de l’addition. Le caissier peut retirer la remise sur la caisse si le client veut la garder pour plus tard.</p>
+      <p className="mt-1 text-[12.5px] text-[#64748B]">Quand un client scanné a une récompense, la caisse la déduit toute seule de l’addition. {c.till_page ? 'Le caissier touche « Garder pour plus tard » si le client préfère attendre.' : 'Le caissier peut retirer la remise sur la caisse si le client veut la garder pour plus tard.'}</p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-1.5 text-[13px] text-[#475569]">Valeur
           {/* step 1: the arrows move whole euros; decimals are typed (user, 2026-12-02: 16.01 → 16.51 made no sense) */}
@@ -91,9 +91,43 @@ function RewardBlock({ c, canEdit, busy, act }) {
       </div>
       {r.on && (
         <p className="mt-2 text-[12px] text-[#94A3B8]" translate="no">
-          {r.members || 0} client(s) avec une récompense prête · {r.redeemed_today || 0} utilisée(s) aujourd’hui{r.refused_today ? ` · ${r.refused_today} refus (déjà utilisée ou pas encore disponible)` : ''}
+          {c.till_page ? '' : `${r.members || 0} client(s) avec une récompense prête · `}{r.redeemed_today || 0} utilisée(s) aujourd’hui{r.refused_today ? ` · ${r.refused_today} refus (déjà utilisée ou pas encore disponible)` : ''}
         </p>
       )}
+    </div>
+  );
+}
+
+/* FidClic's page inside the till (Zelty « Fidélité »): each iPad is paired once
+   with a code the owner asks for here. */
+function TillPages({ c, canEdit }) {
+  const [tills, setTills] = useState([]);
+  const [code, setCode] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const load = useCallback(() => { ownerAPI.posTills(c.id).then(({ data }) => setTills(data.tills || [])).catch(() => {}); }, [c.id]);
+  useEffect(() => { load(); }, [load]);
+  const run = async (fn) => { setBusy(true); setErr(''); try { await fn(); load(); } catch (e) { setErr(detail(e, 'Action impossible.')); } setBusy(false); };
+  return (
+    <div className="mt-4 rounded-xl border border-[#EDF1F7] bg-[#FBFCFF] p-3" data-testid={`tills-${c.provider}`}>
+      <p className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[#0B1C3F]"><TabletSmartphone size={15} /> FidClic sur la caisse {c.label}</p>
+      <p className="mt-1 text-[12.5px] text-[#64748B]">Sur l’iPad : ouvrez une commande, touchez « Fidélité », puis tapez le code. À faire une seule fois par iPad.</p>
+      {tills.length > 0 && (
+        <ul className="mt-2 space-y-1">
+          {tills.map((t) => (
+            <li key={t.id} className="flex flex-wrap items-center gap-2 text-[13px] text-[#475569]">
+              <span translate="no" className="notranslate font-medium text-[#0B1C3F]">{t.name}</span> reliée le {when(t.paired_at)} · vue le {when(t.last_seen_at)}
+              {canEdit && <button type="button" disabled={busy} onClick={() => window.confirm('Retirer cet iPad ? Il faudra un nouveau code pour le relier.') && run(() => ownerAPI.posTillRemove(c.id, t.id))}
+                className="text-[12.5px] font-medium text-[#E11D48]">Retirer</button>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {code && <p role="status" className="mt-2 text-[13px] text-[#0B1C3F]">Code : <b translate="no" data-testid="till-code" className="notranslate font-mono text-[18px] tracking-widest">{code}</b> · valable 10 minutes, pour un seul iPad</p>}
+      {err && <p className="mt-2 text-[12.5px] text-[#B91C1C]">{err}</p>}
+      {canEdit && <button type="button" disabled={busy} onClick={() => run(async () => { const { data } = await ownerAPI.posTillCode(c.id); setCode(data.code); })}
+        className="mt-2 inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#DCE3EE] bg-white px-3 text-[13px] font-medium text-[#2F6BFF] disabled:opacity-50">
+        {busy ? <Loader2 size={14} className="animate-spin" /> : <KeyRound size={14} />} Obtenir un code</button>}
     </div>
   );
 }
@@ -172,6 +206,8 @@ export default function CaisseConnectors({ canEdit = true }) {
           <p className="mt-2 text-[12px] text-[#94A3B8]">Dernière vente reçue : {when(c.last_ticket_at)} · vérification de nuit : {c.last_reconcile_day || 'pas encore'}</p>
 
           <RewardBlock key={`${c.id}-${c.reward?.on ? 'on' : 'off'}`} c={c} canEdit={canEdit} busy={busy} act={act} />
+
+          {c.till_page && c.status === 'connected' && <TillPages c={c} canEdit={canEdit} />}
 
           {c.locations.length > 0 && (
             <div className="mt-4">
