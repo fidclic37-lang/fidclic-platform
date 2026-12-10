@@ -16,8 +16,16 @@ WHAT THIS MODULE GIVES THE PAGE
                  order remembers its card, so the visit is counted even when
                  Zelty does not know the client yet.
     3. Reward    « applied » or « kept ». Nothing is taken here: the reward is
-                 reserved (20 min), and handed over when the order ENDS — the
-                 signed webhook or the catch-up (pos_connectors._apply_sale).
+                 reserved until the order ENDS (6 h at most: a long meal), and
+                 handed over then — the signed webhook or the catch-up
+                 (pos_connectors._apply_sale). A cancelled order frees it.
+
+AGAINST CHEATING (pentest 2026-12-10)
+    One reward, one discount: it stays reserved as long as its order is open.
+    The discount given is the reward used: it is taken from the client it came
+    from, even when the till names somebody else at the end. Another card on
+    that order first takes the discount off (reward_on_order).
+    One card on everybody's orders: 5 open orders at once, 10 visits a day.
 
 An iPad's token reads a card of its own shop and says what became of the
 reward. It opens nothing else. The amount is always FidClic's, never the
@@ -28,7 +36,7 @@ from __future__ import annotations
 import re
 import secrets
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -44,7 +52,9 @@ _db = None
 
 CODE_SIGNS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"     # no O/0, no I/1/L
 CODE_TTL = timedelta(minutes=10)
-HOLD = timedelta(minutes=20)
+HOLD = timedelta(hours=6)                         # a long meal: the reward stays with its order until it ends
+OPEN_MAX = 5                                      # one card: orders open at once on the caisse
+PER_DAY_MAX = 10                                  # one card: visits counted by the caisse in a day
 WRONG_PER_15MIN = 10
 MAX_TILLS = 50
 ORDER_KEEP_S = 4 * 86400
@@ -63,6 +73,8 @@ def init(db):
             ("pos_pair_tries", [("who", 1), ("at", 1)], {}),
             ("pos_pair_tries", "at", {"expireAfterSeconds": 3600, "name": "at_ttl"}),
             ("pos_order_cards", [("tenant_id", 1), ("provider", 1), ("order_id", 1)], {"unique": True}),
+            ("pos_order_cards", [("tenant_id", 1), ("customer_id", 1), ("at", -1)], {}),
+            ("pos_tickets", [("tenant_id", 1), ("customer_id", 1), ("at", -1)], {}),
             ("pos_order_cards", "at", {"expireAfterSeconds": ORDER_KEEP_S, "name": "at_ttl"})):
         try:
             db[coll].create_index(keys, **kw)
@@ -251,7 +263,12 @@ def scan(provider: str, body: ScanIn, request: Request):
     key = _key(conn, oid)
     was = _db.pos_order_cards.find_one(key, {"_id": 0}) or {}
     if was.get("customer_id") != cust["id"]:
-        _release(conn["tenant_id"], was)
+        if (was.get("reward") or {}).get("state") == "applied":    # its discount is on the order: off first
+            raise P._err(409, "reward_on_order", "La récompense d'un autre client est déjà sur cette commande : retirez-la d'abord.")
+        if too_many_today(conn["tenant_id"], cust["id"]):
+            raise P._err(409, "too_many_today", f"Cette carte a déjà {PER_DAY_MAX} passages aujourd'hui.")
+        if _open_orders(conn, cust["id"]) >= OPEN_MAX:
+            raise P._err(409, "too_many_open", f"Cette carte est déjà sur {OPEN_MAX} commandes en cours : terminez-les d'abord.")
         _db.pos_order_cards.update_one(key, {"$set": {"customer_id": cust["id"], "conn_id": conn["id"], "at": P._now()},
                                              "$unset": {"reward": ""}}, upsert=True)
         was = {"customer_id": cust["id"]}
@@ -263,6 +280,19 @@ def scan(provider: str, body: ScanIn, request: Request):
     return {"customer": {"first_name": out["first_name"], "stamps": out["stamps"], "threshold": out["reward_threshold"],
                          "points": out["points"], "programme": "points" if points else "stamps"},
             "zelty_customer_id": _caisse_customer(conn, cust), "reward": _reward(conn, cust, was, body.total_cents)}
+
+
+def _open_orders(conn: Dict[str, Any], customer_id: str) -> int:
+    return _db.pos_order_cards.count_documents({"tenant_id": conn["tenant_id"], "provider": conn["provider"], "customer_id": customer_id,
+                                                "done_at": None, "at": {"$gte": P._now() - HOLD}})
+
+
+def too_many_today(tid: str, customer_id: str) -> bool:
+    """One card on everybody's orders. No gap is asked between two visits (several a day are
+    real), only a number nobody reaches honestly."""
+    start = datetime.now(P.PARIS).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    return _db.pos_tickets.count_documents({"tenant_id": tid, "customer_id": customer_id, "at": {"$gte": start},
+                                            "kind": "sale", "status": "matched"}) >= PER_DAY_MAX
 
 
 def _caisse_customer(conn: Dict[str, Any], cust: Dict[str, Any]) -> Optional[int]:
@@ -356,7 +386,7 @@ def reward(provider: str, body: RewardIn, request: Request):
          "$or": [{"reward_hold": {"$exists": False}}, {"reward_hold": None}, {"reward_hold.until": {"$lte": now}}, {"reward_hold.id": hid}]},
         {"$set": {"reward_hold": {"id": hid, "until": now + HOLD, "key_id": conn["id"], "key_name": conn.get("label"), "at": now}}})
     if not getattr(took, "matched_count", 0):
-        raise P._err(409, "reward_held", "Cette récompense est déjà utilisée sur une autre caisse.")
+        raise P._err(409, "reward_held", "Cette récompense est déjà utilisée sur une autre commande.")
     _db.pos_order_cards.update_one({**key, "customer_id": cid}, {"$set": {"reward": {"state": "applied", "cents": cents, "hold_id": hid, "at": now}}})
     return {"ok": True, "cents": cents}
 
@@ -370,25 +400,37 @@ def card_of_order(conn: Dict[str, Any], t: Dict[str, Any]) -> Optional[Dict[str,
     return _db.customers.find_one({"id": row["customer_id"], "tenant_id": conn["tenant_id"], **P._live()}, {"_id": 0}) if row else None
 
 
-def reward_of_order(conn: Dict[str, Any], t: Dict[str, Any], cust: Dict[str, Any]) -> Dict[str, Any]:
-    """The reward put on this order is handed over now, once (idempotent on the order)."""
+def order_cancelled(conn: Dict[str, Any], order_id: Any) -> None:
+    """The order was cancelled on the till: its reward is free again, the card is on one order less."""
+    key = _key(conn, str(order_id))
+    row = _db.pos_order_cards.find_one_and_update({**key, "done_at": None}, {"$set": {"done_at": P._now()}}, {"_id": 0})
+    if row:
+        _release(conn["tenant_id"], row)
+
+
+def reward_of_order(conn: Dict[str, Any], t: Dict[str, Any]) -> Dict[str, Any]:
+    """The reward put on this order is handed over now, once (idempotent on the order). It is the
+    reward of the client it was applied for: the till naming somebody else at the end does not
+    undo a discount that was given."""
     from features import merchant_api as M
-    row = _db.pos_order_cards.find_one(_key(conn, str(t.get("ticket_id"))), {"_id": 0}) or {}
+    key = _key(conn, str(t.get("ticket_id")))
+    row = _db.pos_order_cards.find_one(key, {"_id": 0}) or {}
+    if row and not row.get("done_at"):
+        _db.pos_order_cards.update_one(key, {"$set": {"done_at": P._now()}})
     mine = row.get("reward") or {}
     if mine.get("state") != "applied":
         return {}
-    if row.get("customer_id") != cust["id"]:               # the caisse named someone else at the end
-        _release(conn["tenant_id"], row)
-        return {}
+    who = {"reward_customer_id": row.get("customer_id")}
     eur = round(int(mine.get("cents") or 0) / 100.0, 2)
     try:
-        M.redeem(M.RedeemIn(customer=cust["id"], reward_name=((conn.get("reward") or {}).get("label") or "Récompense fidélité"),
+        M.redeem(M.RedeemIn(customer=row["customer_id"], reward_name=((conn.get("reward") or {}).get("label") or "Récompense fidélité"),
                             reward_value_eur=eur, hold_id=mine.get("hold_id"),
                             external_id=f"{t['provider']}:{t['ticket_id']}:reward"), c=P._caller(conn))
-        return {"reward_state": "redeemed", "reward_eur": eur}
+        _release(conn["tenant_id"], row)
+        return {"reward_state": "redeemed", "reward_eur": eur, **who}
     except HTTPException as e:
         if not 400 <= e.status_code < 500:
             raise
         _release(conn["tenant_id"], row)
         d = e.detail if isinstance(e.detail, dict) else {}
-        return {"reward_state": "refused", "reward_eur": eur, "reward_reason": str(d.get("code") or e.detail)[:80]}
+        return {"reward_state": "refused", "reward_eur": eur, "reward_reason": str(d.get("code") or e.detail)[:80], **who}

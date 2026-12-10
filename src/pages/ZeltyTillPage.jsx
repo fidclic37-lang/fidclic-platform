@@ -134,10 +134,25 @@ export default function ZeltyTillPage() {
     setFound((f) => ({ ...f, reward: { ...f.reward, state: 'applied', cents }, ask: false }));
   }, [bridge, readTill]);
 
-  const identify = useCallback((raw, o, quiet = false) => alone(async () => {
+  // a card on an order that carries another client's reward: that discount comes off
+  // the till first, only then does the new card take its place
+  const scanCard = useCallback(async (raw, o) => {
+    const ask = (total) => call('scan', { code: raw, order_id: o.id, restaurant_id: o.restaurant, total_cents: total });
+    try { return { d: await ask(o.total), order: o }; } catch (e) { if (e.code !== 'reward_on_order') throw e; }
+    try { await bridge.act('global_discount', { amount: 0 }); } catch {
+      throw new Error('La récompense du client précédent n’a pas pu être retirée de la commande : réessayez.');
+    }
+    await call('reward', { order_id: o.id, applied: false });
+    const seen = await readTill().catch(() => null);
+    const now = { ...o, ...(seen ? { total: seen.total, discounted: seen.discounted } : { discounted: false }) };
+    return { d: await ask(now.total), order: now, note: 'La récompense du client précédent a été retirée de la commande.' };
+  }, [bridge, readTill]);
+
+  const identify = useCallback((raw, first, quiet = false) => alone(async () => {
     setPhase('work'); setNote(''); setCamera(false); setCode('');
     try {
-      const d = await call('scan', { code: raw, order_id: o.id, restaurant_id: o.restaurant, total_cents: o.total });
+      const { d, order: o, note: said } = await scanCard(raw, first);
+      if (said) setNote(said);
       if (d.zelty_customer_id && !o.card) {
         // the till may not know this client yet: FidClic remembers the order anyway
         await bridge.act('add_customer', { customer_id: d.zelty_customer_id }).catch(() => {});
@@ -150,7 +165,7 @@ export default function ZeltyTillPage() {
       if (quiet && e.status === 404) { setPhase('scan'); return; }
       trouble(e, e.code === 'wrong_restaurant' || e.code === 'order_done' || e.code === 'plan' || e.code === 'unknown_caisse' ? 'fail' : 'scan');
     }
-  }), [alone, apply, bridge, trouble]);
+  }), [alone, apply, bridge, scanCard, trouble]);
 
   const start = useCallback(async () => {
     setNote(''); setFound(null);
@@ -287,7 +302,7 @@ export default function ZeltyTillPage() {
               )}
               {r.state === 'ready' && !found.ask && <p className="mt-[0.9em] rounded-[0.8em] bg-[#F4F7FD] p-[0.9em] text-[0.85em]">{r.name} disponible.</p>}
               {r.state === 'kept' && <p className="mt-[0.9em] rounded-[0.8em] bg-[#F4F7FD] p-[0.9em] text-[0.85em]">{r.name} : gardée pour plus tard.</p>}
-              {r.state === 'held' && <p className="mt-[0.9em] rounded-[0.8em] bg-[#F4F7FD] p-[0.9em] text-[0.85em]">{r.name} : déjà en cours d’utilisation sur une autre caisse.</p>}
+              {r.state === 'held' && <p className="mt-[0.9em] rounded-[0.8em] bg-[#F4F7FD] p-[0.9em] text-[0.85em]">{r.name} : déjà en cours d’utilisation sur une autre commande.</p>}
               {r.state === 'manual' && <p className="mt-[0.9em] rounded-[0.8em] bg-[#F4F7FD] p-[0.9em] text-[0.85em]"><b>{r.name} disponible.</b> À donner depuis le scan FidClic : la remise automatique n’est pas activée dans Paramètres › Caisse.</p>}
 
               <div className="mt-[1em] grid gap-[0.6em]">

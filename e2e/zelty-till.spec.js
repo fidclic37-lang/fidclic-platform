@@ -250,6 +250,38 @@ test('a till that takes the discount but never answers → the order is read, sh
   expect((await actions(page)).filter((m) => m.event === 'global_discount').length).toBe(1);
 });
 
+test('another card on an order that has a reward: it comes off the order first', async ({ page }) => {
+  const told = []; let asked = 0;
+  await page.route('**/api/pos/zelty/till/scan', (route) => {
+    asked += 1;
+    if (asked === 1) return route.fulfill({ status: 409, json: { detail: { code: 'reward_on_order', message: 'x' } } });
+    return route.fulfill({ json: { customer: { first_name: 'Léa', stamps: 2, threshold: 10, points: 0, programme: 'stamps' }, zelty_customer_id: 1, reward: { state: 'none' } } });
+  });
+  await page.route('**/api/pos/zelty/till/reward', (route) => { told.push(route.request().postDataJSON().applied); route.fulfill({ json: { ok: true, cents: 0 } }); });
+  await openTill(page, anOrder(910020, { price: { final_amount_inc_tax: 1500, discounts: [{ amount: 1000 }] } }));
+  await page.getByLabel('Code de la carte').fill(card);
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('Léa')).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('client précédent');
+  expect(await page.evaluate(() => window.till.price.final_amount_inc_tax)).toBe(2500);
+  expect(told).toEqual([false]);
+  expect((await actions(page)).map((m) => [m.event, m.data && m.data.amount])).toEqual([['global_discount', 0], ['add_customer', undefined]]);
+});
+
+test('…and when the till will not take it off, nobody takes its place', async ({ page }) => {
+  let told = 0;
+  await page.route('**/api/pos/zelty/till/scan', (route) => route.fulfill({ status: 409, json: { detail: { code: 'reward_on_order', message: 'x' } } }));
+  await page.route('**/api/pos/zelty/till/reward', (route) => { told += 1; route.fulfill({ json: { ok: true, cents: 0 } }); });
+  await openTill(page, anOrder(910021, { price: { final_amount_inc_tax: 1500, discounts: [{ amount: 1000 }] } }));
+  await expect(phase(page)).toHaveAttribute('data-phase', 'scan');
+  await page.evaluate(() => { window.refuse = { global_discount: 'error' }; });
+  await page.getByLabel('Code de la carte').fill(card);
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('pas pu être retirée');
+  await expect(phase(page)).toHaveAttribute('data-phase', 'scan');
+  expect(told).toBe(0);
+});
+
 test('a client already on the order is recognised without a scan', async ({ page }) => {
   await openTill(page, anOrder(910006, { customer: { id: 7000, remote_id: card } }));
   await expect(phase(page)).toHaveAttribute('data-phase', 'client');

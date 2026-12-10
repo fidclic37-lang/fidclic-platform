@@ -101,10 +101,10 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     Z.ZeltyAdapter.retry_wait = 0
 
     def ring(oid, price=2500, customer=None, status=255, rid=119, key="ZK-BURGER"):
-        body = json.dumps({"event_id": f"ev-{oid}-{status}", "event_name": "order.ended", "created_at": "2026-12-10T12:31:03+01:00",
+        body = json.dumps({"event_id": f"ev-{oid}-{status}", "event_name": "order.ended", "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
                            "version": "v2", "brand_id": 34, "restaurant_id": rid,
                            "data": {"id": oid, "id_restaurant": rid, "status": status, "price": price, "contents": [],
-                                    "created_at": "2026-12-10T12:00:00+01:00", "customer": customer}}).encode()
+                                    "created_at": dt.datetime.now(dt.timezone.utc).isoformat(), "customer": customer}}).encode()
         sig = hmac.new(zelty["secrets"][key].encode(), body, hashlib.sha256).hexdigest()
         return http("POST", "/api/pos/zelty/webhook", content=body, headers={"X-Zelty-Hmac-Sha256": sig, "content-type": "application/json"})
 
@@ -312,6 +312,11 @@ with mongomock.patch(servers=(("localhost", 27017),)):
 
     print("\nThe wrong card first")
     scan("FT-DDD444", oid=30); say(30, True)
+    r = scan("FT-AAA111", oid=30)
+    check(f"a reward is on the order: it comes off first ({code_of(r)})", r.status_code == 409 and code_of(r) == "reward_on_order")
+    check("…nothing moved: still the first card's order, its reward still reserved",
+          db.pos_order_cards.find_one({"order_id": "30"})["customer_id"] == "c4" and (db.customers.find_one({"id": "c4"}).get("reward_hold") or {}).get("id"))
+    say(30, False)
     d = scan("FT-AAA111", oid=30).json()
     before = db.customers.find_one({"id": "c1"})["visits"]
     check("another card on the same order takes its place", d["customer"]["first_name"] == "Inès")
@@ -327,6 +332,9 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     n4 = db.customers.find_one({"id": "c4"})["visits"]
     scan("FT-DDD444", oid=40); say(40, True)
     ring(40, price=2500, customer=None, status=192)
+    check("cancelled → the reward is free at once, for another order",
+          not (db.customers.find_one({"id": "c4"}).get("reward_hold") or {}).get("id") and scan("FT-DDD444", oid=400).json()["reward"]["state"] == "ready")
+    scan("FT-DDD444", oid=401); say(401, True)
     check("cancelled → no visit, the reward stays", db.customers.find_one({"id": "c4"})["visits"] == n4 and db.rewards_earned.find_one({"customer_id": "c4"})["status"] == "pending")
     db.customers.update_one({"id": "c4"}, {"$set": {"reward_hold.until": now - dt.timedelta(minutes=1)}})
     check("never finished → the reservation ends alone", scan("FT-DDD444", oid=41).json()["reward"]["state"] == "ready")
@@ -348,6 +356,67 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     card("c8", "t1", "FT-888888", "Sam", visits=1)
     scan("FT-888888", oid=51)
     check("a client without a reward: « applied » refused", say(51, True).status_code == 409)
+
+    # ---------------------------------------------------------------- the pentest of 2026-12-10
+    print("\nOne reward, two discounts (pentest 1)")
+    card("p1", "t1", "FT-F10001", "Paul", visits=6, visits_at_last_redemption=5); banked("p1")
+    scan("FT-F10001", oid=801); say(801, True)
+    until = db.customers.find_one({"id": "p1"})["reward_hold"]["until"]
+    until = until if until.tzinfo else until.replace(tzinfo=dt.timezone.utc)
+    left = (until - dt.datetime.now(dt.timezone.utc)).total_seconds() / 3600
+    check(f"reserved for a long meal, not 20 minutes ({left:.1f} h)", 5.9 < left <= 6.01)
+    db.customers.update_one({"id": "p1"}, {"$set": {"reward_hold.until": until - dt.timedelta(hours=5)}})      # five hours later
+    check("five hours later, another order cannot take it", scan("FT-F10001", oid=802).json()["reward"]["state"] == "held" and say(802, True).status_code == 409)
+    ring(801, price=1500, customer=None); ring(802, price=1500, customer=None)
+    check("both orders end: one reward, by the first", [db.pos_tickets.find_one({"ticket_id": o}).get("reward_state") for o in ("801", "802")] == ["redeemed", None]
+          and db.rewards_redeemed.count_documents({"customer_id": "p1"}) == 1)
+    check("…and the reservation is gone", not (db.customers.find_one({"id": "p1"}).get("reward_hold") or {}).get("id"))
+
+    print("\nThe client changed on the till after the discount (pentest 2)")
+    card("p2", "t1", "FT-F20002", "Rita", visits=6, visits_at_last_redemption=5); banked("p2")
+    card("p3", "t1", "FT-F30003", "Bob", visits=1)
+    scan("FT-F20002", oid=810); say(810, True)
+    ring(810, price=1500, customer={"id": 9, "remote_id": "FT-F30003"})
+    t = db.pos_tickets.find_one({"ticket_id": "810"})
+    check("the visit is the other client's", t["customer_id"] == "p3" and db.customers.find_one({"id": "p3"})["visits"] == 2 and db.customers.find_one({"id": "p2"})["visits"] == 6)
+    check(f"the discount was given: the reward it came from is used ({t.get('reward_state')})", t.get("reward_state") == "redeemed" and t.get("reward_customer_id") == "p2"
+          and db.rewards_earned.find_one({"customer_id": "p2"})["status"] == "redeemed")
+    ring(810, price=1500, customer={"id": 9, "remote_id": "FT-F30003"})
+    scan("FT-F20002", oid=811)
+    check("…once, and never again", db.rewards_redeemed.count_documents({"customer_id": "p2"}) == 1 and say(811, True).status_code == 409)
+    card("p4", "t1", "FT-F40004", "Eva", visits=6, visits_at_last_redemption=5); banked("p4")
+    scan("FT-F40004", oid=812); say(812, True); say(812, False)
+    ring(812, price=1500, customer={"id": 9, "remote_id": "FT-F30003"})
+    check("taken off on the page before: the reward stays", db.rewards_earned.find_one({"customer_id": "p4"})["status"] == "pending")
+
+    print("\nOne card on everybody's orders (pentest 3)")
+    card("p5", "t1", "FT-F50005", "Cheat", visits=1)
+    got = [scan("FT-F50005", oid=900 + i).status_code for i in range(8)]
+    check(f"at most 5 orders open at once ({got})", got == [200] * 5 + [409] * 3)
+    r = scan("FT-F50005", oid=950)
+    check(f"…said plainly ({code_of(r)})", code_of(r) == "too_many_open")
+    check("…an order it is already on is read again", scan("FT-F50005", oid=900).status_code == 200)
+    check("…another client is not stopped", scan("FT-F30003", oid=951).status_code == 200)
+    ring(900, price=1000, customer=None)
+    check("one ends → one more", scan("FT-F50005", oid=952).status_code == 200 and scan("FT-F50005", oid=953).status_code == 409)
+    ring(901, price=1000, customer=None, status=192)
+    check("one is cancelled → one more", scan("FT-F50005", oid=954).status_code == 200)
+    db.pos_order_cards.update_many({"customer_id": "p5"}, {"$set": {"at": now - dt.timedelta(hours=7)}})
+    check("forgotten orders stop counting", scan("FT-F50005", oid=955).status_code == 200)
+
+    card("p6", "t1", "FT-F60006", "Daily", visits=0)
+    for i in range(10):
+        ring(1000 + i, price=1000, customer={"id": 66, "remote_id": "FT-F60006"})
+    seen = [(t["status"], t.get("reason")) for t in db.pos_tickets.find({"customer_id": "p6"})]
+    check(f"10 visits in a day are counted ({db.customers.find_one({'id': 'p6'})['visits']} {seen})", db.customers.find_one({"id": "p6"})["visits"] == 10)
+    r = scan("FT-F60006", oid=1010)
+    check(f"the 11th is refused on the page ({code_of(r)})", r.status_code == 409 and code_of(r) == "too_many_today")
+    ring(1010, price=1000, customer={"id": 66, "remote_id": "FT-F60006"})
+    t = db.pos_tickets.find_one({"ticket_id": "1010"})
+    check(f"…and at the order's end, when the till's own list was used ({t['status']}/{t.get('reason')})", t["status"] == "not_applied" and t.get("reason") == "too_many_today"
+          and db.customers.find_one({"id": "p6"})["visits"] == 10)
+    db.pos_tickets.update_many({"customer_id": "p6", "status": "matched"}, {"$set": {"at": now - dt.timedelta(days=1)}})
+    check("the next day it is counted again", scan("FT-F60006", oid=1011).status_code == 200)
 
     print("\nA points card")
     db.card_templates.update_one({"tenant_id": "t3"}, {"$set": {"programme": "points_euro", "reward_points": 100,

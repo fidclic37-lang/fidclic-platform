@@ -358,6 +358,10 @@ def _apply_sale(conn: Dict[str, Any], adapter, t: Dict[str, Any]) -> str:
             cust = _till.card_of_order(conn, t)
         if not cust:
             return _finish(t, "unmatched", customer_id=None, refunded_amount=back or None)
+        if getattr(adapter, "till_page", False):
+            from features import pos_till as _till
+            if _till.too_many_today(conn["tenant_id"], cust["id"]):     # one card on everybody's orders
+                return _finish(t, "not_applied", reason="too_many_today", **_till.reward_of_order(conn, t))
         ext = f"{t['provider']}:{t['ticket_id']}"
         try:
             items = _items(conn["tenant_id"], t.get("lines"))
@@ -375,7 +379,7 @@ def _apply_sale(conn: Dict[str, Any], adapter, t: Dict[str, Any]) -> str:
         _db.pos_connections.update_one({"id": conn["id"]}, {"$set": {"last_ticket_at": _now()}})
         if getattr(adapter, "till_page", False):
             from features import pos_till as _till
-            reward_extra = _till.reward_of_order(conn, t, cust)
+            reward_extra = _till.reward_of_order(conn, t)
         else:
             reward_extra = _reward_at_till(conn, adapter, t, cust)
         status = "matched"
@@ -499,6 +503,9 @@ def _apply_refund(conn: Dict[str, Any], adapter, t: Dict[str, Any]) -> str:
     if row is None:
         return "duplicate"
     try:
+        if getattr(adapter, "till_page", False):       # Zelty: a cancelled order frees the reward reserved for it
+            from features import pos_till as _till
+            _till.order_cancelled(conn, t.get("refund_of"))
         sale = _db.pos_tickets.find_one({"provider": t["provider"], "ticket_id": t.get("refund_of"), "tenant_id": conn["tenant_id"]}, {"_id": 0})
         if not sale or sale.get("status") in ("new", "processing"):
             # its sale is not here yet (or being applied): the sale counts this refund when it lands,
