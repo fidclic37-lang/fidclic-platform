@@ -965,7 +965,7 @@ export default function ClientsPage() {
       <section id="clients-list" className="scroll-mt-24 rounded-2xl border border-[#E6EEFB] bg-white shadow-[0_18px_40px_-34px_rgba(11,28,63,.45)]">
         <header className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
           <h2 className="text-[17px] font-bold text-[#0B1C3F]">
-            <span data-testid="clients-total">{nf(feed.total)} client{feed.total > 1 ? 's' : ''}</span>
+            <span data-testid="clients-total">{`${nf(feed.total)} client${feed.total > 1 ? 's' : ''}`}</span>
             {loading && feed.rows.length > 0 && (
               <span data-testid="clients-updating" className="ml-2 inline-flex items-center gap-1 align-middle text-[12px] font-medium text-[#64748B]">
                 <Loader2 size={13} className="animate-spin" /> Mise à jour…
@@ -982,7 +982,7 @@ export default function ClientsPage() {
             <button type="button" onClick={() => openCompose(picked.length ? 'picked' : 'filter')}
                     disabled={!feed.total}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-[#2F6BFF] px-3 py-2 text-[12.5px] font-semibold text-white transition hover:bg-[#2559DB] disabled:opacity-50">
-              <Mail size={13} /> Contacter ({nf(picked.length || feed.total)})
+              <Mail size={13} /> {`Contacter (${nf(picked.length || feed.total)})`}
             </button>
             {picked.length > 0 && (
               <button type="button" onClick={() => setPicked([])}
