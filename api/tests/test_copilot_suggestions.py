@@ -106,7 +106,7 @@ def main():
     shown = f.get("idees_deja_affichees") or []
     check("the model knows which ones are already on the page", shown and set(shown) <= set(titles), shown)
     check("…and is told not to repeat them, to build one for the question", "idees_deja_affichees" in seen["system"] and "SA question" in seen["system"])
-    j, f = ask("Relancer mes clients inactifs")
+    j, f = ask("Comment relancer mes clients inactifs ?")
     check("asked by its name, the idea of the page is there", [r["cle"] for r in f.get("recommandations") or []] == ["relance_inactifs"], f.get("recommandations"))
     check("…with its button", [a.get("key") for a in j["actions"]] == ["relance_inactifs"], j["actions"])
     check("…and is not among the ones to avoid", not [t for t in f.get("idees_deja_affichees") or [] if "inactif" in t], f.get("idees_deja_affichees"))

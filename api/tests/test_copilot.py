@@ -404,9 +404,9 @@ def main():
         seen["system"], seen["user"] = system, user
         return "Vous avez des clients inactifs : une relance ciblée est la priorité."
     llm._force_complete = model
-    out = K.chat(K.ChatIn(message="Relancer mes clients inactifs"), token_data=T())
+    out = K.chat(K.ChatIn(message="Comment relancer mes clients inactifs ?"), token_data=T())
     check("the model answers", out["reply"].startswith("Vous avez des clients inactifs"))
-    check("it is given the shop's own figures", f'"clients_inactifs_30j": {len(dormant)}' in seen["user"])
+    check("it is given the shop's own figures", f'"clients_inactifs": {{"nombre": {len(dormant)}' in seen["user"])
     check("and told to invent nothing", "n'invente aucun chiffre" in seen["system"])
     check("the action buttons come from the server, not the model",
           out["actions"] and out["actions"][0]["template"] == "relance_inactifs")
