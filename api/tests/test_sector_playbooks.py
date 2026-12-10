@@ -267,7 +267,7 @@ def main():
     # the ranking that learns draws a different order each day, and may leave this
     # advice out of the three: here, the page's own wiring (ranking: test_reco_ranking)
     from features import reco_ranking as RR
-    real_rank, RR.rank = RR.rank, lambda tid, items, score, at=None, by=None: items
+    real_rank, RR.rank = RR.rank, lambda tid, items, score, at=None, by=None, stores=None: items
     r = http("GET", "/api/owner/home/overview", headers=H("barb"))
     RR.rank = real_rank
     check(f"GET /home/overview answers ({r.status_code})", r.status_code == 200)
