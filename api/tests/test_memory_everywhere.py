@@ -179,9 +179,9 @@ def main():
     asked = []
     real = CM.constraints
 
-    def spy(tid, by=None):
+    def spy(tid, by=None, stores=None):
         asked.append(by)
-        return real(tid, by)
+        return real(tid, by, stores)
     CM.constraints = spy
     for url in ("/api/owner/copilot/page", "/api/owner/insights/page", "/api/owner/home/overview", "/api/owner/brain/detectors"):
         asked.clear()

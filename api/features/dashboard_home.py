@@ -378,7 +378,8 @@ def overview(request: Request = None, days: int = Query(30, ge=1, le=P.MAX_DAYS)
                              campaigns, products, goal, PB.of(tenant), limit=None)
     # the ranking that learns (2026-10-30): the figures' order × what was learned, then three
     from features import reco_ranking as RR
-    recos = RR.rank(tid, recos, lambda r, n: float(len(recos) - n), at, by=getattr(token_data, "email", None))[:3]
+    recos = _told_ideas(tid, tenant, scope, token_data, at, bool(customers)) + recos
+    recos = RR.rank(tid, recos, lambda r, n: float(len(recos) - n), at, by=getattr(token_data, "email", None), stores=scope.ids)[:3]
     # the journal of ideas (2026-10-29): shown, and what each brought last time
     from features import reco_journal as RJ
     RJ.shown(tid, "dashboard", recos, scope.key, at=at)
@@ -413,6 +414,19 @@ def _reward_setup(tid: str, token_data: TokenData) -> Optional[Dict[str, Any]]:
         return sector_rewards.needs_choice(_db, tid)
     except Exception:
         return None
+
+
+def _told_ideas(tid: str, tenant: Dict[str, Any], scope, token_data, at: datetime, people: bool) -> List[Dict[str, Any]]:
+    """What the owner told FidClic IA, as advice (the brain icon, 2026-12-10)
+    — one at most: two of the three places stay the figures'."""
+    if not people:
+        return []
+    from types import SimpleNamespace
+    from features import copilot as K
+    shop = SimpleNamespace(tid=tid, at=at, scope=scope, tenant=tenant, viewer=getattr(token_data, "email", None))
+    return [{"key": x["key"], "icon": "star", "tone": x["tone"], "title": x["title"], "body": x["body"], "cta": x["button"],
+             "to": f"/dashboard/campaigns?template={quote(x['template'], safe='')}" + (f"&day={x['day']}" if x["day"] is not None else ""),
+             "said": x["said"], "lead": True} for x in K.said_ideas(shop)[:1]]
 
 
 def _recommendations(buckets: Dict[str, int], campaigns: Dict[str, Any],

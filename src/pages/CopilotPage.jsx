@@ -63,7 +63,7 @@ const Modal = ({ title, onClose, children, wide }) => (
     <div className={`w-full ${wide ? 'max-w-3xl' : 'max-w-md'} rounded-2xl bg-white p-5 shadow-[0_40px_90px_-40px_rgba(11,28,63,.6)]`}>
       <header className="mb-4 flex items-start justify-between gap-3">
         <h3 className="text-[17px] font-bold text-[#0B1C3F]">{title}</h3>
-        <button type="button" onClick={onClose} className="text-[#94A3B8] hover:text-[#334155]"><X size={18} /></button>
+        <button type="button" onClick={onClose} aria-label="Fermer" className="text-[#94A3B8] hover:text-[#334155]"><X size={18} /></button>
       </header>
       {children}
     </div>
@@ -143,8 +143,8 @@ const RecCard = ({ r, n, onAct, onFeedback, onMore }) => {
           <p className="mt-0.5 text-[11.5px] leading-snug text-[#64748B]">{r.body}</p>
         </div>
       </div>
-      <div className="mb-3 mt-auto rounded-xl bg-[#F8FAFF] px-3 py-2">
-        <p className="mb-1 text-center text-[11px] text-[#64748B]">Impact estimé</p>
+      <div className={`mb-3 mt-auto rounded-xl bg-[#F8FAFF] px-3 py-2 ${r.metrics.length ? '' : 'hidden'}`}>
+        <p className="mb-1 text-center text-[11px] text-[#64748B]">{r.kind === 'campaign' && !r.worth?.euros ? 'Pour qui' : 'Impact estimé'}</p>
         <div className="flex items-center justify-center gap-3">
           {r.metrics.map((m, i) => {
             const MI = ICONS[m.icon] || BarChart3;
@@ -774,10 +774,11 @@ export default function CopilotPage() {
       {memoryOpen && (
         <Modal title="Ce que FidClic IA retient" onClose={() => setMemoryOpen(false)}>
           <p className="mb-3 text-[12.5px] leading-snug text-[#64748B]">
-            Ce que vous avez dit à FidClic IA sur vous et votre commerce. Il s'en sert pour vous répondre ;
-            vous pouvez le modifier ou le supprimer. Votre conversation entière reste aussi en mémoire.
+            Dites à FidClic IA ce qu'il doit savoir de votre commerce : jours complets ou trop calmes, clients
+            visés, offres à éviter, nouveautés… Vos recommandations s'y adaptent, et chaque ligne montre ce
+            qu'elle change. Vous pouvez la modifier ou la supprimer.
           </p>
-          <AiMemoryList />
+          <AiMemoryList onChange={load} />
         </Modal>
       )}
       {modal?.type === 'recs' && (

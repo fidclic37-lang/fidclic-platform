@@ -465,6 +465,23 @@ def _best_weekday(shop: Shop) -> Optional[Dict[str, Any]]:
     return {"weekday": best, "lift": round((avg[best] - mean) / mean * 100)}
 
 
+def _offer_day(shop: Shop, token_data: Any = None) -> Optional[Dict[str, Any]]:
+    """The day an offer « du jour » speaks of when none was asked for: the
+    strongest — never one the owner said is full or closed, then their day to
+    fill, or none."""
+    best = _best_weekday(shop)
+    try:
+        from features import copilot as K
+        shop.viewer = getattr(token_data, "email", None)
+        cons = K._told(shop)
+        if best and best["weekday"] in cons["full"] | cons["closed"]:
+            f = K.fill_day(shop, cons)
+            return {"weekday": f["day"]} if f else None
+    except Exception as exc:
+        print(f"insights: memory unavailable ({exc})")
+    return best
+
+
 WEEKDAY_FR = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 
 
@@ -644,6 +661,9 @@ def _templates(food: bool, play: Optional[Dict[str, Any]] = None) -> Dict[str, D
                        "message": "Aujourd'hui seulement : une offre spéciale vous attend sur présentation "
                                   "de votre carte.",
                        "segment": "all"},
+        "visite_jour": {"title": "👋 On vous attend",
+                        "message": "Un moment plus calme pour venir nous voir : on vous attend, sur présentation de votre carte.",
+                        "segment": "all"},
         "ete": {"title": "☀️ Offre d'été",
                 "message": "Profitez de notre offre spéciale été, cette semaine seulement.",
                 "segment": "all"},
@@ -1112,9 +1132,20 @@ def _shelf(items: List[Dict[str, Any]], show: int, by_category: bool = False) ->
 # Endpoints
 # ---------------------------------------------------------------------------
 def _learned(tid: str, items: List[Dict[str, Any]], by: Optional[str] = None,
-             at: Optional[datetime] = None) -> List[Dict[str, Any]]:
+             at: Optional[datetime] = None, scope: Optional["S.Scope"] = None) -> List[Dict[str, Any]]:
     from features import reco_ranking as RR
-    return RR.rank(tid, items, lambda i, _n: i.get("score", 0), at, by=by)
+    return RR.rank(tid, items, lambda i, _n: i.get("score", 0), at, by=by, stores=scope.ids if scope else None)
+
+
+def _told_ideas(shop: Shop, by: Optional[str] = None) -> List[Dict[str, Any]]:
+    """What the owner told FidClic IA, as ideas (the brain icon, 2026-12-10)."""
+    from features import copilot as K
+    shop.viewer = by
+    return [{"key": x["key"], "category": _category("ventes" if x["everyone"] else "fidelisation"), "title": x["title"],
+             "body": x["body"], "icon": "sparkles", "said": x["said"], "lead": True, **({"image": "heures_creuses"} if x["everyone"] else {}),
+             "cta": {"label": x["button"], "kind": "template", "template": x["template"],
+                     **({"day": x["day"]} if x["day"] is not None else {})}}
+            for x in K.said_ideas(shop)] if shop.people else []
 
 
 def _payload(tid: str, at: Optional[datetime] = None, scope: Optional["S.Scope"] = None,
@@ -1127,9 +1158,9 @@ def _payload(tid: str, at: Optional[datetime] = None, scope: Optional["S.Scope"]
         "hero": _hero(shop),
         "goal": _goal(shop),
         # the ranking that learns (2026-10-30): estimate × what was learned
-        "opportunities": _shelf(_mark_used(_learned(tid, _opportunities(shop), by, shop.at), shop.used), 3, by_category=True),
-        "actions": _shelf(_mark_used(_learned(tid, _actions(shop), by, shop.at), shop.used), 4),
-        "ideas": _idea_shelf(_mark_used(_learned(tid, _ideas(shop), by, shop.at), shop.used)),
+        "opportunities": _shelf(_mark_used(_learned(tid, _opportunities(shop), by, shop.at, shop.scope), shop.used), 3, by_category=True),
+        "actions": _shelf(_mark_used(_learned(tid, _actions(shop), by, shop.at, shop.scope), shop.used), 4),
+        "ideas": _idea_shelf(_mark_used(_learned(tid, _told_ideas(shop, by) + _ideas(shop), by, shop.at, shop.scope), shop.used)),
         "tips": {"shown": _tips(shop)[:4], "all": _tips(shop),
                  "more": max(0, len(_tips(shop)) - 4)},
         "google_review": _store_google(shop.tenant, shop.scope),
@@ -1276,6 +1307,16 @@ def template_body(key: str, day: Optional[int] = None, request: Request = None,
                 "title": f"⭐ « {name} » à l'honneur"[:50],
                 "message": f"Cette semaine, une offre sur « {name} » vous attend sur présentation de votre carte."[:160],
                 "segment": "all"}
+    # An idea made from what the owner told FidClic IA (features/memory_ideas).
+    if key.startswith("dit:"):
+        from features import memory_ideas as MI
+        i = MI.template(key[4:], tid)
+        if not i:
+            raise HTTPException(status_code=404, detail="Cette idée n'existe plus.")
+        got = {"key": key, "title": i["head"], "message": i["message"], "segment": MI.TARGETS.get(i["target"], "all")}
+        if i["target"] == "nouveaux":
+            got["audience"] = {"label": "Nouveaux clients", "hint": "Venus une seule fois", "ids": [c["id"] for c in _one_timers(shop)]}
+        return got
     # The trade's own campaigns (services/playbooks.py) — only this shop's.
     if key.startswith("pb:"):
         lv = PB.lever_by_template(shop.play, key)
@@ -1304,7 +1345,11 @@ def template_body(key: str, day: Optional[int] = None, request: Request = None,
     # for (the Copilote's forecast peak), or else the shop's strongest day.
     if not isinstance(day, int) or not (0 <= day <= 6):
         day = None
-    best = ({"weekday": day} if day is not None else _best_weekday(shop)) if key == "offre_jour" else None
+    best = ({"weekday": day} if day is not None else _offer_day(shop, token_data)) if key == "offre_jour" else None
+    if key == "visite_jour" and day is not None:
+        out["title"] = f"👋 On vous attend {WEEKDAY_FR[day]}"
+        out["message"] = (f"Ce {WEEKDAY_FR[day]}, un moment plus calme pour venir nous voir : on vous attend, "
+                          "sur présentation de votre carte.")
     if best:
         name = WEEKDAY_FR[best["weekday"]]
         out["title"] = f"✨ Offre spéciale du {name}"[:50]
