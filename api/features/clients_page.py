@@ -36,7 +36,7 @@ import csv
 from services import safe_csv
 import io
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -563,6 +563,24 @@ def _paris_day_bounds(day_from: str, day_to: str) -> Optional[Tuple[datetime, da
         return None
 
 
+def _birthday_dates(day_from: str, day_to: str) -> Optional[Dict[str, int]]:
+    """« Anniversaires du … au … » (user, 2026-12-10): the birthdays of those
+    days, in the order they come. One date alone means that single day; None
+    when neither is given (the segment is then the month's)."""
+    from services import customer_fields as CF
+    a, b = (day_from or "").strip()[:10], (day_to or "").strip()[:10]
+    try:
+        x, y = sorted((date.fromisoformat(a or b), date.fromisoformat(b or a)))
+    except ValueError:
+        return None
+    return CF.birthday_window(x, y)
+
+
+def _birthday_key(window: Dict[str, int]) -> Callable[[Dict[str, Any]], Any]:
+    """The table's « Anniversaires » order inside those days; the others after."""
+    return lambda c: (window.get(_birthday(c), len(window)), _birthday_order(c))
+
+
 def _period_sales(tid: str, scope: Optional["S.Scope"],
                   bounds: Tuple[datetime, datetime]) -> Dict[str, Dict[str, Any]]:
     """What each client spent over the period — read from the VISITS, where
@@ -656,13 +674,19 @@ def _filtered(rows: List[Dict[str, Any]], at: datetime, shop_avg: float, local_i
               joined_bounds: Optional[Tuple[datetime, datetime]] = None,
               last_bounds: Optional[Tuple[datetime, datetime]] = None,
               age_min: Optional[float] = None, age_max: Optional[float] = None,
-              age_band: str = "") -> List[Dict[str, Any]]:
+              age_band: str = "", birthdays: Optional[Dict[str, int]] = None) -> List[Dict[str, Any]]:
     rules = rules if rules is not None else R.defaults()
     out = []
     x = extra or {}
     # Segment and Statut take several values now (user, 2026-10-20): a client
     # matching ANY of the chosen ones is kept.
     segments, statuses = _many(segment), _many(status)
+    # « Anniversaires du … au … »: the dates say which birthdays the segment
+    # is about — and alone they still mean birthdays, never everybody.
+    if birthdays is not None and "birthday" not in segments:
+        rows = [c for c in rows if _birthday(c) in birthdays]
+    in_segment = lambda k, c: (_birthday(c) in birthdays if k == "birthday" and birthdays is not None         # noqa: E731
+                               else _matches_segment(k, c, at, shop_avg, local_ids, rules))
     if age_band in AGE_BANDS:                      # the ready-made slice narrows de…à
         lo, hi = AGE_BANDS[age_band]
         age_min = lo if age_min is None else max(age_min, lo)
@@ -682,7 +706,7 @@ def _filtered(rows: List[Dict[str, Any]], at: datetime, shop_avg: float, local_i
         # every plan: knowing who lost their card is not segmentation
         if want_card and not CS.matches(c, want_card, at):
             continue
-        if segments and not any(_matches_segment(k, c, at, shop_avg, local_ids, rules) for k in segments):
+        if segments and not any(in_segment(k, c) for k in segments):
             continue
         if statuses and status_of(c, at, rules) not in statuses:
             continue
@@ -751,6 +775,7 @@ class UnreadableFilter(ValueError):
 
 _NUMBERS = ("visits_min", "visits_max", "spent_min", "spent_max", "basket_min", "age_min", "age_max")
 _DAYS = (("joined_from", "joined_to"), ("last_from", "last_to"), ("sales_from", "sales_to"))
+_BIRTHDAYS = ("birthday_from", "birthday_to")
 _WORDS = ("segment", "status", "spend", "joined", "search", "source", "card", "tier", "postal", "notif", "age_band")
 _SETTINGS = ("sort", "page", "per_page")           # how the table was shown, not who is in it
 
@@ -766,7 +791,7 @@ def filter_people(tid: str, filters: Any, rows: List[Dict[str, Any]], at: dateti
     from services import sources as SRC
     if not isinstance(filters, dict):
         raise UnreadableFilter("filters")
-    known = set(_NUMBERS) | set(_WORDS) | set(_SETTINGS) | {d for pair in _DAYS for d in pair}
+    known = set(_NUMBERS) | set(_WORDS) | set(_SETTINGS) | {d for pair in (*_DAYS, _BIRTHDAYS) for d in pair}
     f: Dict[str, str] = {}
     for k, v in filters.items():
         if v is None or v == "" or k in _SETTINGS:
@@ -782,6 +807,9 @@ def filter_people(tid: str, filters: Any, rows: List[Dict[str, Any]], at: dateti
     for a, b in _DAYS:
         if (get(a) or get(b)) and _paris_day_bounds(get(a), get(b)) is None:
             raise UnreadableFilter(a)
+    birthdays = _birthday_dates(*(get(k) for k in _BIRTHDAYS))
+    if birthdays is None and any(get(k) for k in _BIRTHDAYS):
+        raise UnreadableFilter("birthday_from")
     for k, allowed in (("spend", SPEND_BANDS), ("joined", JOINED_BANDS), ("age_band", AGE_BANDS),
                        ("card", ("active", "deleted", "recent")), ("notif", ("oui", "non"))):
         if get(k) and get(k) not in allowed:
@@ -801,7 +829,7 @@ def filter_people(tid: str, filters: Any, rows: List[Dict[str, Any]], at: dateti
                     get("spend"), get("joined"), get("search"), R.load(tid), source=get("source"), extra=x, card=get("card"),
                     joined_bounds=_paris_day_bounds(get("joined_from"), get("joined_to")),
                     last_bounds=_paris_day_bounds(get("last_from"), get("last_to")),
-                    age_min=_num_or_none(get("age_min")), age_max=_num_or_none(get("age_max")), age_band=get("age_band"))
+                    age_min=_num_or_none(get("age_min")), age_max=_num_or_none(get("age_max")), age_band=get("age_band"), birthdays=birthdays)
     sales = _paris_day_bounds(get("sales_from"), get("sales_to"))
     if sales:
         came = _period_sales(tid, scope, sales)
@@ -899,6 +927,7 @@ def list_ids(
     joined_from: str = "", joined_to: str = "",
     last_from: str = "", last_to: str = "",
     sales_from: str = "", sales_to: str = "",
+    birthday_from: str = "", birthday_to: str = "",
     age_min: str = "", age_max: str = "", age_band: str = "",
     request: Request = None,
     token_data: TokenData = Depends(require_role(READERS, partial_ok=True)),
@@ -914,13 +943,14 @@ def list_ids(
     at = _now()
     scope = _scope(token_data, request)
     rows = _load(tid, scope)
+    birthdays = _birthday_dates(birthday_from, birthday_to)
     rows = _filtered(rows, at, _shop_average_ticket(rows), _local_ids(tid, rows),
                      segment, status, spend, joined, search, R.load(tid), source=source,
                      extra=_extra_if_allowed(tid, tier, visits_min, visits_max, spent_min, spent_max, basket_min, postal, notif),
                      joined_bounds=_paris_day_bounds(joined_from, joined_to),
                      last_bounds=_paris_day_bounds(last_from, last_to),
                      age_min=_num_or_none(age_min), age_max=_num_or_none(age_max), age_band=age_band,
-                     card=card)
+                     card=card, birthdays=birthdays)
     # « Ventes du … au … » narrows the table to the clients who came then, so
     # it must narrow this count too — otherwise « Contacter (N) » promises
     # more people than the merchant can see.
@@ -944,6 +974,7 @@ def list_page(
     joined_from: str = "", joined_to: str = "",
     last_from: str = "", last_to: str = "",
     sales_from: str = "", sales_to: str = "",
+    birthday_from: str = "", birthday_to: str = "",
     age_min: str = "", age_max: str = "", age_band: str = "",
     sort: str = "recent",
     page: int = 1,
@@ -968,12 +999,14 @@ def list_page(
     shop_avg = _shop_average_ticket(rows)
     local = _local_ids(tid, rows)
     rules = R.load(tid)
+    birthdays = _birthday_dates(birthday_from, birthday_to)
     rows = _filtered(rows, at, shop_avg, local, segment, status, spend, joined, search, rules, source=source,
                      extra=_extra_if_allowed(tid, tier, visits_min, visits_max, spent_min, spent_max, basket_min, postal, notif),
                      card=card,
                      joined_bounds=_paris_day_bounds(joined_from, joined_to),
                      last_bounds=_paris_day_bounds(last_from, last_to),
-                     age_min=_num_or_none(age_min), age_max=_num_or_none(age_max), age_band=age_band)
+                     age_min=_num_or_none(age_min), age_max=_num_or_none(age_max), age_band=age_band,
+                     birthdays=birthdays)
 
     # « Ventes du … au … »: only the clients who came on those days, and the
     # columns say what they did THEN.
@@ -983,6 +1016,8 @@ def list_page(
         rows = [c for c in rows if c["id"] in per_client]
 
     key, reverse = SORTS.get(sort, SORTS["recent"])
+    if birthdays is not None and sort == "birthday":
+        key = _birthday_key(birthdays)
     if sales and sort in ("spent", "visits", "last"):
         # sorting on a period column must sort the period's figures
         got = {"spent": lambda c: per_client[c["id"]]["spent"],
@@ -1041,6 +1076,7 @@ def export_clients(
     joined_from: str = "", joined_to: str = "",
     last_from: str = "", last_to: str = "",
     sales_from: str = "", sales_to: str = "",
+    birthday_from: str = "", birthday_to: str = "",
     age_min: str = "", age_max: str = "", age_band: str = "",
     request: Request = None,
     token_data: TokenData = Depends(require_role(READERS, partial_ok=True)),
@@ -1052,12 +1088,13 @@ def export_clients(
     shop_avg = _shop_average_ticket(rows)
     local = _local_ids(tid, rows)
     rules = R.load(tid)
+    birthdays = _birthday_dates(birthday_from, birthday_to)
     rows = _filtered(rows, at, shop_avg, local, segment, status, spend, joined, search, rules, source=source,
                      extra=_extra_if_allowed(tid, tier, visits_min, visits_max, spent_min, spent_max, basket_min, postal, notif),
                      joined_bounds=_paris_day_bounds(joined_from, joined_to),
                      last_bounds=_paris_day_bounds(last_from, last_to),
                      age_min=_num_or_none(age_min), age_max=_num_or_none(age_max), age_band=age_band,
-                     card=card)
+                     card=card, birthdays=birthdays)
     # « Ventes du … au … »: the file holds the same clients and the same
     # figures as the table (user, 2026-10-20) — never the lifetime totals
     # under a heading that says a date.
@@ -1066,6 +1103,8 @@ def export_clients(
     if sales:
         rows = [c for c in rows if c["id"] in per_client]
     key, reverse = SORTS.get(sort, SORTS["recent"])
+    if birthdays is not None and sort == "birthday":
+        key = _birthday_key(birthdays)
     rows.sort(key=key, reverse=reverse)
 
     buf = io.StringIO()

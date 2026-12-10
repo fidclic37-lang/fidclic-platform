@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import calendar
 import re
-from datetime import timezone
+from datetime import timedelta, timezone
 from typing import Dict, Optional
 from zoneinfo import ZoneInfo
 
@@ -177,6 +177,31 @@ def is_birth_month(cust: Dict, at) -> bool:
     calendar, so the list turns at midnight in Paris (not 1–2 hours later, in UTC)."""
     aware = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
     return birth_month(cust) == aware.astimezone(PARIS).month
+
+
+def birthday_window(start, end) -> Dict[str, int]:
+    """The birthdays (MM-DD) that fall on these days, both included, each with
+    its place in the order they come — a period over the new year goes
+    December, then January. The one rule for « les anniversaires de ces
+    jours-là » (Clients, FidClic IA, Campagnes). A 29 February is wished on the
+    28th in a common year, like the automations (custom_rules._yearly_match)."""
+    out: Dict[str, int] = {}
+    d = start
+    for _ in range(min((end - start).days, 1500) + 1):       # 1500 days: at least one 29 February
+        out.setdefault(d.strftime("%m-%d"), len(out))
+        if (d.month, d.day) == (2, 28) and not calendar.isleap(d.year):
+            out.setdefault("02-29", len(out))
+        if len(out) == 366 or d == end:
+            break
+        d += timedelta(days=1)
+    return out
+
+
+def next_birthdays(at, days: int) -> Dict[str, int]:
+    """« Les N prochains jours »: today in Paris, and the N − 1 after it."""
+    aware = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    today = aware.astimezone(PARIS).date()
+    return birthday_window(today, today + timedelta(days=max(1, days) - 1))
 
 
 def age_of(birth_date: Optional[str], today=None) -> Optional[int]:

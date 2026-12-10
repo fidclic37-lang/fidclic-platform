@@ -424,9 +424,9 @@ def _one_timers(shop: Shop) -> List[Dict[str, Any]]:
 
 
 def _birthdays(shop: Shop, days: int = 30) -> List[Dict[str, Any]]:
-    from features import automations as AU
-    window = {AU.paris_mmdd(shop.at, i) for i in range(days)}          # Paris days (PR #454)
-    return [c for c in shop.people if str(c.get("birthday") or "")[-5:] in window]
+    from services import customer_fields as CF
+    window = CF.next_birthdays(shop.at, days)                          # Paris days (PR #454)
+    return [c for c in shop.people if CF.birthday_of(c) in window]
 
 
 def _at_risk(shop: Shop) -> List[Dict[str, Any]]:
