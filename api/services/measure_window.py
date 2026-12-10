@@ -24,7 +24,9 @@ start of this code on — `rules_since()`, written once in platform_settings by
 the first production start. Anything sent before keeps the fixed LEGACY_DAYS
 (15) it was counted with, so the past is not recounted (no re-sum burst on the
 database) and reading it is as fast as before. `steady_since()` is the same
-mark for PR C (2026-12-10: a small send's number pulled toward the average).
+mark for PR C (2026-12-10: a small send's number pulled toward the average),
+`calibrated_since()` for PR D (its clients' habit checked against what
+clients like them really did).
 """
 from __future__ import annotations
 
@@ -40,12 +42,14 @@ MAX_DAYS = 90
 LEGACY_DAYS = 15                # the old fixed window, for what was sent before
 SINCE_KEY = "measure_rules_since"
 STEADY_KEY = "steady_rules_since"
+CALIBRATED_KEY = "calibrated_rules_since"
 # when the database cannot be read: the day the rules were decided for
 FALLBACK_SINCE = datetime(2026, 12, 10, tzinfo=PARIS).astimezone(timezone.utc)
 
 _db = None
 _since: Optional[datetime] = None     # cached once read (tests set it)
 _steady: Optional[datetime] = None
+_calibrated: Optional[datetime] = None
 _FAR = datetime.max.replace(tzinfo=timezone.utc) - timedelta(hours=3)   # still a date in Paris
 _NEAR = datetime.min.replace(tzinfo=timezone.utc)
 
@@ -84,6 +88,15 @@ def steady_since() -> Optional[datetime]:
     if _steady is None:
         _steady = _mark(STEADY_KEY)
     return _steady
+
+
+def calibrated_since() -> Optional[datetime]:
+    """When a send's habit started being checked against the shop's ordinary
+    days; None (the formula alone) as above."""
+    global _calibrated
+    if _calibrated is None:
+        _calibrated = _mark(CALIBRATED_KEY)
+    return _calibrated
 
 
 def _plus(t: datetime, days: float) -> datetime:

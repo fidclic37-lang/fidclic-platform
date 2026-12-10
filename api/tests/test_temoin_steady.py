@@ -64,6 +64,7 @@ def main():
     D = lambda n: now - dt.timedelta(days=n)                            # noqa: E731
     MW._since = D(200)
     MW._steady = D(100)                                                 # PR C's code started 100 days ago
+    MW._calibrated = D(-60)                                             # PR D's later: test_temoin_calibration.py
     seq = iter(range(10 ** 6))
 
     def shop(tid, sector="cafe"):

@@ -73,7 +73,12 @@ export function HowItWorks({ t }) {
             <p>Ici : <b>{eur(t.parts.temoin?.extra_revenue)}</b> mesurés avec le groupe témoin, et ≈ <b>{eur(t.parts.attendus?.extra_revenue)}</b> estimés
               d'après les habitudes pour les envois sans groupe témoin.</p>
           )}
-          {hasResult(t) && t.method === 'attendus' && t.sent?.n > 0 && (
+          {hasResult(t) && t.method === 'attendus' && t.basis === 'boutique' && t.sent?.n > 0 && (
+            <p data-testid="temoin-usual">Ici : {nf(t.sent.came)} clients revenus sur {nf(t.sent.n)}. Sans message, sur la même durée, des clients comme eux
+              auraient été environ {nf(t.expected_clients)} à venir, d'après vos périodes passées :
+              {' '}<b>{nf(own.extra_clients)} client{Math.abs(own.extra_clients) > 1 ? 's' : ''}</b> de plus, soit <b>{eur(own.extra_revenue)}</b>.</p>
+          )}
+          {hasResult(t) && t.method === 'attendus' && t.basis !== 'boutique' && t.sent?.n > 0 && (
             <p>Ici : {nf(t.sent.came)} clients revenus sur {nf(t.sent.n)}, leurs habitudes en annonçaient {String(t.expected_clients ?? 0).replace('.', ',')} :
               {' '}<b>{nf(own.extra_clients)} client{Math.abs(own.extra_clients) > 1 ? 's' : ''}</b> de plus, soit <b>{eur(own.extra_revenue)}</b>.</p>
           )}

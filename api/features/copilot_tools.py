@@ -567,7 +567,9 @@ def t_campagnes(c: Ctx, args: Dict[str, Any]):
             if not done:
                 item["groupe_temoin"] = "en attente (fin de la campagne)"
             elif b.get("method") == "attendus":
-                item["groupe_temoin"] = "estimé d'après leurs habitudes (pas de groupe témoin)"
+                item["groupe_temoin"] = ("estimé d'après ce que des clients comme eux font d'habitude dans la boutique (pas de groupe témoin)"
+                                         if b.get("basis") == "boutique"
+                                         else "estimé d'après leurs habitudes (pas de groupe témoin)")
                 item["gain_estime_eur"] = _money(b.get("extra_revenue"))
                 item["clients_en_plus_estimes"] = b.get("extra_clients")
                 if b.get("steady"):
