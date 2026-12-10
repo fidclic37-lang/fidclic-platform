@@ -36,7 +36,9 @@ test('the card and the chat say the same thing, the button opens it', async ({ p
   const H = await asOwner(page, request);
   // the demo shop's own « Client actif » rule, short enough for it to have inactive clients
   const saved = (await (await request.get('/api/owner/customer-rules', { headers: H })).json()).rules;
-  const rules = payload(saved);
+  // a real copy: the rules share their conditions, so changing one changed what is put back
+  // (status-ladder then found « 0 – 8 jours », CI 2026-12-10)
+  const rules = payload(JSON.parse(JSON.stringify(saved)));
   rules.rules.find((r) => r.key === 'actif').conditions[0].value = RULE_DAYS;
   expect((await request.put('/api/owner/customer-rules', { headers: H, data: rules })).ok()).toBeTruthy();
   restore = () => request.put('/api/owner/customer-rules', { headers: H, data: payload(saved) });
