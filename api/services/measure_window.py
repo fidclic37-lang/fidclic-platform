@@ -23,7 +23,8 @@ FidClic must not change »). The new rules apply to what is sent from the first
 start of this code on — `rules_since()`, written once in platform_settings by
 the first production start. Anything sent before keeps the fixed LEGACY_DAYS
 (15) it was counted with, so the past is not recounted (no re-sum burst on the
-database) and reading it is as fast as before.
+database) and reading it is as fast as before. `steady_since()` is the same
+mark for PR C (2026-12-10: a small send's number pulled toward the average).
 """
 from __future__ import annotations
 
@@ -38,11 +39,13 @@ MIN_TEMOIN_DAYS = 7
 MAX_DAYS = 90
 LEGACY_DAYS = 15                # the old fixed window, for what was sent before
 SINCE_KEY = "measure_rules_since"
+STEADY_KEY = "steady_rules_since"
 # when the database cannot be read: the day the rules were decided for
 FALLBACK_SINCE = datetime(2026, 12, 10, tzinfo=PARIS).astimezone(timezone.utc)
 
 _db = None
 _since: Optional[datetime] = None     # cached once read (tests set it)
+_steady: Optional[datetime] = None
 _FAR = datetime.max.replace(tzinfo=timezone.utc) - timedelta(hours=3)   # still a date in Paris
 _NEAR = datetime.min.replace(tzinfo=timezone.utc)
 
@@ -52,26 +55,35 @@ def init(db) -> None:
     _db = db
 
 
-def rules_since() -> datetime:
-    """When the new rules started. Written once (the first start writes it,
+def _mark(key: str) -> Optional[datetime]:
+    """When some rules started. Written once (the first start writes it,
     later ones read it); a Vercel preview — it reads the production database —
     never writes it, so a preview cannot start the rules before the merge."""
-    global _since
-    if _since is not None:
-        return _since
     try:
         if os.environ.get("VERCEL_ENV", "") != "preview":
             _db.platform_settings.update_one(
-                {"key": SINCE_KEY},
-                {"$setOnInsert": {"key": SINCE_KEY, "value": datetime.now(timezone.utc)}}, upsert=True)
-        doc = _db.platform_settings.find_one({"key": SINCE_KEY}, {"_id": 0, "value": 1})
-        v = aware((doc or {}).get("value"))
-        if v:
-            _since = v
-            return v
+                {"key": key}, {"$setOnInsert": {"key": key, "value": datetime.now(timezone.utc)}}, upsert=True)
+        doc = _db.platform_settings.find_one({"key": key}, {"_id": 0, "value": 1})
+        return aware((doc or {}).get("value"))
     except Exception:
-        pass
-    return FALLBACK_SINCE
+        return None
+
+
+def rules_since() -> datetime:
+    """When the new windows started (see _mark)."""
+    global _since
+    if _since is None:
+        _since = _mark(SINCE_KEY)
+    return _since or FALLBACK_SINCE
+
+
+def steady_since() -> Optional[datetime]:
+    """When small sends started being pulled toward the average; None (nothing
+    is pulled) before the first start or when the database cannot be read."""
+    global _steady
+    if _steady is None:
+        _steady = _mark(STEADY_KEY)
+    return _steady
 
 
 def _plus(t: datetime, days: float) -> datetime:

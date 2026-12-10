@@ -42,10 +42,15 @@ export function Uplift({ t, big = false }) {
   );
 }
 
+/** A small send's number was pulled toward the average (PR C, user 2026-12-10). */
+const pulledTo = (t) => (t.steady?.source === 'shop' ? 'de vos autres envois' : 'des commerces de votre secteur');
+const pulledShows = (t) => Boolean(t?.steady && t.raw && upliftText({ ...t, ...t.raw }) !== upliftText(t));
+
 export function HowItWorks({ t }) {
   const [open, setOpen] = useState(false);
   const share = t?.share || 15;
   const free = t?.no_duration_days || 21;
+  const own = t?.raw || t;                                // what this send did alone, before the average
   return (
     <div className="mt-2">
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
@@ -70,7 +75,12 @@ export function HowItWorks({ t }) {
           )}
           {hasResult(t) && t.method === 'attendus' && t.sent?.n > 0 && (
             <p>Ici : {nf(t.sent.came)} clients revenus sur {nf(t.sent.n)}, leurs habitudes en annonçaient {String(t.expected_clients ?? 0).replace('.', ',')} :
-              {' '}<b>{nf(t.extra_clients)} client{Math.abs(t.extra_clients) > 1 ? 's' : ''}</b> de plus, soit <b>{eur(t.extra_revenue)}</b>.</p>
+              {' '}<b>{nf(own.extra_clients)} client{Math.abs(own.extra_clients) > 1 ? 's' : ''}</b> de plus, soit <b>{eur(own.extra_revenue)}</b>.</p>
+          )}
+          {hasResult(t) && pulledShows(t) && (
+            <p data-testid="temoin-steady-how">Sur un petit envoi, deux ou trois clients changent tout. Le chiffre affiché est donc rapproché
+              de la moyenne {pulledTo(t)}{t.steady.points != null ? ` (${String(t.steady.points).replace('.', ',')} client${Math.abs(t.steady.points) >= 2 ? 's' : ''} de plus sur 100)` : ''} :
+              {' '}<b>≈ {nf(t.extra_clients)} client{Math.abs(t.extra_clients) > 1 ? 's' : ''}</b>, soit <b>{eur(t.extra_revenue)}</b>.</p>
           )}
           <p>Groupe témoin désactivé dans les Paramètres : tout le monde reçoit le message, et le résultat vient de leurs habitudes (« ≈ »).</p>
           <p>Jamais de groupe témoin pour un anniversaire, une récompense, un message de bienvenue ou un message à un seul client.
@@ -110,6 +120,7 @@ export default function TemoinResult({ t, what = 'cet envoi' }) {
       {ready ? (
         <>
           <div className="mt-3"><Uplift t={t} /></div>
+          {pulledShows(t) && <p className="mt-1 text-[12.5px] text-[#64748B]" data-testid="temoin-steady">Chiffre rapproché de la moyenne {pulledTo(t)}.</p>}
           <div className="mt-2 grid grid-cols-2 gap-2 text-[13px]">
             <div className="rounded-xl bg-white p-2.5">
               <p className="text-[#64748B]">Avec le message</p>
