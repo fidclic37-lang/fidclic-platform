@@ -12,6 +12,7 @@ import LockScreenPreview from '../components/automations/LockScreenPreview';
 import GeoZoneMap from '../components/automations/GeoZoneMap';
 import NouvelleEditor from '../components/automations/NouvelleEditor';
 import TemoinResult from '../components/TemoinResult';
+import AiWritten from '../components/AiWritten';
 import {
   ICONS, TONES, VAR_LABELS, VAR_SHORT, DAY_NAMES, GENDERS, AGES, SPENT, LAST_VISIT, RADII, EMPTY_FILTERS, asList, EXAMPLES,
   CLIENT_TYPES, AGE_STEPS,
@@ -1480,6 +1481,7 @@ export default function AutomationEditorPage() {
     </div>
   );
 
+  const fromAi = (text) => !!location.state?.ai?.body && text === location.state.ai.body.slice(0, BODY_MAX);
   const Step3 = (
     <Card n={welcomeOn ? 2 : 3} title="Message" sub={welcomeOn ? 'Personnalisez le message qui sera envoyé à vos clients.' : 'Personnalisez le contenu de votre notification.'}>
       {!['google_review', 'welcome'].includes(s.scenario) && <p className="mb-3 inline-flex rounded-xl border border-[#2F6BFF] bg-[#F5F8FF] px-4 py-2 text-[13px] font-semibold text-[#1463FF]">Notification Wallet</p>}
@@ -1518,6 +1520,7 @@ export default function AutomationEditorPage() {
                   placeholder={m.body || 'Votre message, par exemple : Bonjour {prénom}, merci pour votre fidélité !'} />
         <VarMenu which="body" />
       </div>
+      {fromAi(cur.body) && <AiWritten />}
       {s.scenario === 'welcome' && <p className="mt-3 text-[13.5px] font-bold text-[#0B1C3F]">Variables disponibles</p>}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {(s.scenario === 'geo' ? ['prénom', 'établissement', 'offre', 'distance', ...variables.filter((v) => !['prénom', 'établissement', 'offre', 'distance'].includes(v))]
@@ -2455,6 +2458,7 @@ export default function AutomationEditorPage() {
       <textarea ref={bodyRef} className={`${field} min-h-[96px] resize-y`} value={msg.body} maxLength={BODY_MAX}
                 onFocus={() => { lastFocus.current = 'body'; }} onChange={(e) => setMsg({ body: e.target.value })}
                 placeholder="Votre carte de fidélité est prête. Profitez pleinement de vos avantages." />
+      {fromAi(msg.body) && <AiWritten />}
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {['prénom', 'nom_commerce', 'offre'].map((v) => (
           <button key={v} type="button" onClick={() => insert(`{${v}}`)}
@@ -2859,6 +2863,7 @@ export default function AutomationEditorPage() {
       <div className="mt-3"><Label right={`${(cur.body || '').length}/${BODY_MAX}`}>Texte de la notification</Label></div>
       <textarea ref={bodyRef} className={`${field} min-h-[96px] resize-y`} value={cur.body || ''} maxLength={BODY_MAX}
                 onFocus={() => { lastFocus.current = 'body'; }} onChange={(e) => setCur({ body: e.target.value })} placeholder={refFil ? FILLEUL_MSG.body : m.body} />
+      {fromAi(cur.body) && <AiWritten />}
       <p className="mt-3 text-[13.5px] font-bold text-[#0B1C3F]">Variables disponibles</p>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {refChips.map((v) => (

@@ -24,6 +24,7 @@ e-mail never). Nothing here may break the chat or the tick.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -32,9 +33,11 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from pymongo.errors import DuplicateKeyError
 
 from auth import require_role
 from models import TokenData
@@ -55,6 +58,7 @@ ACCOUNT_MESSAGES = 400     # one account's new messages read in one pass
 ROLES = ["business_owner", "administrateur", "manager", "staff"]
 RULES_V = 2                # the kinds of firm facts a line was read for (2: full days and days to fill)
 PER_READ = 10               # lines read for their firm facts by one « lire maintenant »
+LINES_PER_DAY = 30         # lines written or rewritten per account: each one is read by the model
 READS_PER_DAY = 20         # « lire maintenant » per account: beyond, the regular pass reads
 
 EXTRACT_MARK = "FAITS_DURABLES"
@@ -148,27 +152,36 @@ def facts(tid: str, by: Optional[str]) -> List[Dict[str, Any]]:
     return list(_db.copilot_memory.find({"tenant_id": tid, "by": by}, {"_id": 0}).sort("at", -1).limit(FACTS_MAX))
 
 
-def store_named(tid: str, text: str) -> Optional[str]:
-    """The establishment a sentence names (« à Bastille, le samedi… »): by a
-    word of its name the others do not share. None: none, or several."""
+def store_named(tid: str, text: str) -> Tuple[Optional[str], bool]:
+    """(the establishment a sentence names in full — « au Café Nord, le
+    samedi… » —, whether a word of a name leaves a doubt). A lone word
+    (« le nord de la ville ») decides nothing: the owner is asked (user,
+    2026-12-10)."""
     from features import team_access as TA
     stores = TA.stores(tid)
     if len(stores) < 2:
-        return None
-    words = {s["id"]: {w for w in _fold(s["name"]).split() if len(w) >= 4} for s in stores}
-    said = set(_fold(text).split())
-    hit = [i for i, ws in words.items() if said & (ws - set().union(*(o for j, o in words.items() if j != i)))]
-    return hit[0] if len(hit) == 1 else None
+        return None, False
+    said = f" {_fold(text)} "
+    name = {s["id"]: _fold(s["name"]) for s in stores}
+    full = [i for i, n in name.items() if " " in n and f" {n} " in said]       # a one-word name is a lone word too
+    full = [i for i in full if not any(j != i and f" {name[i]} " in f" {name[j]} " for j in full)]
+    if full:
+        return (full[0], False) if len(full) == 1 else (None, False)
+    words = {i: {w for w in n.split() if len(w) >= 3 and w not in ("les", "des", "aux", "sur", "rue", "une")} for i, n in name.items()}
+    own = [i for i, ws in words.items() if set(said.split()) & (ws - set().union(*(o for j, o in words.items() if j != i)))]
+    return None, 0 < len(own) < len(stores)
 
 
 def add(tid: str, by: Optional[str], text: str, source: str,
-        src_at: Optional[List[datetime]] = None, store: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Keep a fact, once. None when it is already known or there is no room."""
+        src_at: Optional[List[datetime]] = None, store: Optional[str] = None, store_said: bool = False) -> Optional[Dict[str, Any]]:
+    """Keep a fact, once. None when it is already known or there is no room.
+    `store_said`: the account chose the establishment itself (none: all)."""
     t = _clean_fact(text)[:FACT_MAX]
     if len(t) < 3 or not by:
         return None
-    key = _fold(t)
-    store = store or store_named(tid, t)
+    key, doubt = _fold(t), False
+    if not store and not store_said:
+        store, doubt = store_named(tid, t)
     for f in facts(tid, by):
         if _fold(f.get("text")) == key and f.get("store") == store:
             return None
@@ -177,9 +190,19 @@ def add(tid: str, by: Optional[str], text: str, source: str,
     now = NOW()
     doc = {"id": uuid.uuid4().hex, "tenant_id": tid, "by": by, "text": t, "source": source, "at": now, "updated_at": now,
            "store": store,                           # the establishment it is about; None: the whole shop
+           "store_ok": bool(store) or store_said,    # known; else the account is asked
+           **({"store_doubt": True} if doubt else {}),   # it may be about one only: it changes nothing until answered
            "src_at": list(src_at or []),             # the messages it came from: deleting it forgets them
            "rules": rules_of(t), "rules_by": "regle"}   # firm facts at once; the model refines them next pass
-    _db.copilot_memory.insert_one(dict(doc))
+    # the same line twice at the same moment: the database keeps one
+    uid = hashlib.sha1(f"{tid}|{by}|{store or ''}|{key}".encode()).hexdigest()
+    try:
+        _db.copilot_memory.insert_one({**doc, "_id": uid})
+    except DuplicateKeyError:
+        kept = _db.copilot_memory.find_one({"_id": uid}, {"_id": 0, "text": 1, "store": 1})
+        if kept and _fold(kept.get("text")) == key and kept.get("store") == store:
+            return None
+        _db.copilot_memory.insert_one(dict(doc))     # that line was rewritten since: its first words are free
     return doc
 
 
@@ -270,8 +293,10 @@ def context(tid: str, by: Optional[str], owner: bool, view_by: Optional[str] = N
     """The memory block put before the shop's figures, all scrubbed."""
     parts: List[str] = []
     kept, used = [], 0
-    for f in facts(tid, by):
-        line = f"- {scrub(f['text'])}"
+    mine = facts(tid, by)
+    names = _names_for(tid, mine)
+    for f in mine:
+        line = f"- {scrub(f['text'])}{_where(f, names)}"
         if used + len(line) > MEMO_CHARS:
             break
         kept.append(line)
@@ -625,14 +650,26 @@ def _store_names(tid: str) -> Dict[str, str]:
     return {s["id"]: s["name"] for s in TA.stores(tid)}
 
 
+def _names_for(tid: str, said: List[Dict[str, Any]]) -> Dict[str, str]:
+    return _store_names(tid) if any(f.get("store") or f.get("store_doubt") for f in said) else {}
+
+
+def _where(f: Dict[str, Any], names: Dict[str, str]) -> str:
+    """« (Café Nord uniquement) », when the shop has several establishments."""
+    if len(names) < 2:
+        return ""
+    if f.get("store") in names:
+        return f" ({names[f['store']]} uniquement)"
+    return " (établissement à préciser)" if f.get("store_doubt") else ""
+
+
 def memory_block(tid: str, by: Optional[str]) -> str:
     """What every AI that writes is told — scrubbed, within MEMO_CHARS."""
     lines, used = [], 0
     said = shop_facts(tid, by)
-    names = _store_names(tid) if any(f.get("store") for f in said) else {}
+    names = _names_for(tid, said)
     for f in said:
-        about = f" ({names[f['store']]} uniquement)" if f.get("store") in names and len(names) > 1 else ""
-        line = f"- {scrub(f['text'])}{about}"
+        line = f"- {scrub(f['text'])}{_where(f, names)}"
         if used + len(line) > MEMO_CHARS:
             break
         lines.append(line)
@@ -643,11 +680,11 @@ def memory_block(tid: str, by: Optional[str]) -> str:
 def about(tid: str, said: List[Dict[str, Any]], stores: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     """The lines that speak of these establishments (None: the whole shop,
     where a line about one of several does not hold)."""
-    if not any(f.get("store") for f in said):
+    if not any(f.get("store") or f.get("store_doubt") for f in said):
         return said
     ids = list(_store_names(tid))
     here = set(stores or []) if stores else (set(ids) if len(ids) < 2 else set())
-    return [f for f in said if not f.get("store") or f["store"] in here]
+    return [f for f in said if (f["store"] in here if f.get("store") else not f.get("store_doubt") or len(ids) < 2)]
 
 
 def constraints(tid: str, by: Optional[str] = None, stores: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -711,6 +748,11 @@ def item_effect(item: Dict[str, Any], keys: Any, cons: Dict[str, Any]) -> Tuple[
     days = _item_days(item, text)
     if days and days <= cons["closed"] | full:
         return None, None
+    titled = _words(str(item.get("title") or item.get("label") or ""))
+    refused = set().union(*(_KEY_AVOID.get(k, set()) for k in ([keys] if isinstance(keys, str) or keys is None else keys) if k)) | {
+        k for k, kws in AVOID.items() if any(kw in titled for kw in kws)}
+    if refused & cons["avoid"]:                      # « jamais de promo » means never (user, 2026-12-10)
+        return None, None
     said = lambda kind, v: f"Selon ce que vous avez dit : « {scrub(cons['said'][(kind, v)])} »"   # noqa: E731
     keys = {k for k in ([keys] if isinstance(keys, str) or keys is None else keys) if k}   # its template and its own key
     read = [effects[k] for k in keys if k in effects]          # what the model read in the owner's words
@@ -723,8 +765,7 @@ def item_effect(item: Dict[str, Any], keys: Any, cons: Dict[str, Any]) -> Tuple[
     hit = sorted(days & fill)
     if hit:
         return 1.5, said("fill", hit[0])
-    kinds = set().union(*(_KEY_AVOID.get(k, set()) for k in keys)) | {k for k, kws in AVOID.items() if any(kw in text for kw in kws)}
-    hit = sorted(kinds & cons["avoid"])
+    hit = sorted({k for k, kws in AVOID.items() if any(kw in text for kw in kws)} & cons["avoid"])   # only mentions it
     if hit:
         return 0.5, said("avoid", hit[0])
     if read:
@@ -816,7 +857,7 @@ def effects_of(f: Dict[str, Any], read: Optional[Dict[str, Any]] = None, fill: O
     if r.get("cible"):
         say("up", "En priorité : " + ", ".join(_TARGET_FR.get(k, k) for k in r["cible"]))
     if r.get("eviter"):
-        say("down", "Moins proposé : " + ", ".join(_AVOID_FR.get(k, k) for k in r["eviter"]))
+        say("full", "Plus proposé : " + ", ".join(_AVOID_FR.get(k, k) for k in r["eviter"]))
     read = read or {}
     for i in read.get("ideas") or []:
         say("idea", f"Idée ajoutée : {i['title']}")
@@ -840,11 +881,13 @@ def _listing(token_data: TokenData) -> Dict[str, Any]:
             fill[store] = K.fill_day_of(tid, token_data.email, store if store in names and len(names) > 1 else None)
     except Exception as exc:                        # the list opens whatever happens
         print(f"copilot_memory: effects unavailable ({exc})")
+    held = _held(token_data) if len(names) > 1 else []
     items = [{**_public(f), "store_name": names.get(f.get("store")) if len(names) > 1 else None,
+              "ask_store": len(held) > 1 and not f.get("store") and not f.get("store_ok"),
               "effects": effects_of(f, read.get(f["id"]), fill.get(f.get("store"))),
               "reading": _llm_ready() and (f.get("rules_by") != "ia" or "ideas_by" not in f)} for f in mine]
     return {"items": items, "count": len(items), "max_chars": FACT_MAX,
-            "stores": [{"id": i, "name": n} for i, n in names.items() if i in _held(token_data)] if len(names) > 1 else []}
+            "stores": [{"id": i, "name": n} for i, n in names.items() if i in held]}
 
 
 def _held(token_data: TokenData) -> List[str]:
@@ -888,6 +931,32 @@ def _writable(token_data: TokenData) -> None:
         raise HTTPException(status_code=403, detail="Accès en lecture seule.")
 
 
+def _today() -> str:
+    return NOW().astimezone(ZoneInfo("Europe/Paris")).date().isoformat()
+
+
+def _count_day(tid: str, by: Optional[str], what: str, limit: int) -> bool:
+    """One more of these today for this account, False beyond the limit —
+    counted by the database, so many at once are still counted one by one."""
+    col, who, day = _db.copilot_memory_state, {"tenant_id": tid, "by": by}, _today()
+    key = f"{what}_day"
+    for _ in range(2):
+        if col.find_one_and_update({**who, key: day, what: {"$lt": limit}}, {"$inc": {what: 1}}):
+            return True
+        if col.find_one({**who, key: day}, {"_id": 1}):
+            return False
+        try:                                        # the day's first
+            col.update_one({**who, key: {"$ne": day}}, {"$set": {key: day, what: 0}}, upsert=True)
+        except DuplicateKeyError:
+            pass                                    # another request opened the day
+    return False
+
+
+def _spend_line(token_data: TokenData) -> None:
+    if not _count_day(token_data.tenant_id, token_data.email, "lines", LINES_PER_DAY):
+        raise HTTPException(status_code=429, detail=f"{LINES_PER_DAY} phrases ajoutées ou modifiées aujourd'hui, c'est le maximum : réessayez demain.")
+
+
 def _mine(token_data: TokenData, fid: str) -> Dict[str, Any]:
     f = _db.copilot_memory.find_one({"id": fid, "tenant_id": token_data.tenant_id, "by": token_data.email}, {"_id": 0})
     if not f:
@@ -918,11 +987,7 @@ def read_memory(token_data: TokenData = Depends(require_role(ROLES, partial_ok=T
     mine = {"tenant_id": tid, "by": by}
     new = _db.copilot_memory.find_one({**mine, "$or": [{"rules_by": {"$ne": "ia"}}, {"ideas_by": {"$exists": False}}]}, {"_id": 1})
     if new and _llm_ready():
-        day = NOW().date().isoformat()
-        st = _state(tid, by)
-        n = st.get("reads") if st.get("reads_day") == day else 0
-        if (n or 0) < READS_PER_DAY:
-            _db.copilot_memory_state.update_one({"tenant_id": tid, "by": by}, {"$set": {"reads_day": day, "reads": (n or 0) + 1}}, upsert=True)
+        if _count_day(tid, by, "reads", READS_PER_DAY):
             out: Dict[str, Any] = {"failures": 0}
             deadline = _mono() + 25.0
             for job in (lambda: _rules_pass([PER_READ], deadline, out, mine), lambda: _ideas_pass([1], deadline, out, tid)):
@@ -938,13 +1003,20 @@ def add_memory(body: FactIn, token_data: TokenData = Depends(require_role(ROLES,
     _writable(token_data)
     t = _text(body)
     store = _store_of(token_data, body.store)
-    doc = add(token_data.tenant_id, token_data.email, t, "vous", store=store)
+    told = "store" in body.model_fields_set and body.store is not None      # « tous les établissements » is sent as ""
     names = _store_names(token_data.tenant_id)
     shown = lambda f: {**_public(f), "store_name": names.get(f.get("store")) if len(names) > 1 else None}   # noqa: E731
+    at = store if store or told else store_named(token_data.tenant_id, t)[0]
+
+    def known():
+        return next((f for f in facts(token_data.tenant_id, token_data.email) if _fold(f["text"]) == _fold(t) and f.get("store") == at), None)
+    same = known()
+    if same:
+        return {"item": shown(same), "already": True}
+    _spend_line(token_data)
+    doc = add(token_data.tenant_id, token_data.email, t, "vous", store=store, store_said=told)
     if doc is None:
-        store = store or store_named(token_data.tenant_id, t)
-        same = next((f for f in facts(token_data.tenant_id, token_data.email)
-                     if _fold(f["text"]) == _fold(t) and f.get("store") == store), None)
+        same = known()                                # written by another request meanwhile
         if same:
             return {"item": shown(same), "already": True}
         raise HTTPException(status_code=400, detail="La mémoire de ce compte est pleine : supprimez un élément.")
@@ -956,14 +1028,42 @@ def edit_memory(fid: str, body: FactIn, token_data: TokenData = Depends(require_
     _writable(token_data)
     f = _mine(token_data, fid)
     t = _text(body)
+    chosen = "store" in body.model_fields_set
+    store = _store_of(token_data, body.store) if chosen else f.get("store")
+    ok, doubt = chosen or bool(f.get("store_ok")) or bool(store), False
+    if not ok:
+        store, doubt = store_named(f["tenant_id"], t)
+        ok = bool(store)
+    _spend_line(token_data)
     if _fold(t) != _fold(f.get("text")):
         forget(f)                                  # the old wording leaves what the model reads
     _forget_ideas(f)
-    store = _store_of(token_data, body.store) if "store" in body.model_fields_set else f.get("store")
     _db.copilot_memory.update_one({"id": f["id"], "tenant_id": f["tenant_id"], "by": f["by"]},
-                                  {"$set": {"text": t, "updated_at": NOW(), "src_at": [], "store": store,
-                                            "rules": rules_of(t), "rules_by": "regle"},
+                                  {"$set": {"text": t, "updated_at": NOW(), "src_at": [], "store": store, "store_ok": ok,
+                                            "store_doubt": doubt, "rules": rules_of(t), "rules_by": "regle"},
                                    "$unset": {"ideas_by": "", "ideas_tries": ""}})
+    return {"item": _public(_mine(token_data, fid))}
+
+
+class StoreIn(BaseModel):
+    store: Optional[str] = None      # none: all the establishments
+
+
+@router.post("/api/me/ai-memory/{fid}/store")
+def choose_store(fid: str, body: StoreIn, token_data: TokenData = Depends(require_role(ROLES, partial_ok=True))):
+    """« De quel établissement parle cette phrase ? » — the account's answer.
+    The line is not read again: what was made of it holds."""
+    _writable(token_data)
+    f = _mine(token_data, fid)
+    store = _store_of(token_data, body.store)
+    key = _fold(f.get("text"))
+    same = next((o for o in facts(f["tenant_id"], f["by"]) if o["id"] != fid and _fold(o.get("text")) == key and o.get("store") == store), None)
+    if same:                                       # already said of that establishment: one line
+        _forget_ideas(f)
+        _db.copilot_memory.delete_one({"id": fid, "tenant_id": f["tenant_id"], "by": f["by"]})
+        return {"item": _public(same), "already": True}
+    _db.copilot_memory.update_one({"id": fid, "tenant_id": f["tenant_id"], "by": f["by"]},
+                                  {"$set": {"store": store, "store_ok": True}, "$unset": {"store_doubt": ""}})
     return {"item": _public(_mine(token_data, fid))}
 
 

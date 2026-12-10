@@ -91,7 +91,7 @@ def main():
 
     # ── Rédiger avec l'IA (campagne) ─────────────────────────────────────
     print("Rédiger une campagne")
-    r = http("POST", "/api/owner/campaigns/ai-draft", headers=OWNER, json={"objective": "Faire revenir les clients", "segment": "all"})
+    r = http("POST", "/api/owner/campaigns/ai-draft", headers=OWNER, json={"objective": "Faire revenir les clients avec -10 % sur la coupe", "segment": "all"})
     ex_id = r.json().get("ai_example_id")
     check("the draft carries its example id", r.status_code == 200 and ex_id, r.text[:200])
     ex = db.ai_examples.find_one({"id": ex_id}, {"_id": 0})
@@ -113,7 +113,7 @@ def main():
     check("sent as written → accepted, linked to its campaign", r.status_code == 200 and ex["status"] == "accepted"
           and ex["campaign_id"] == cid and ex["similarity"] >= 0.97, ex)
 
-    r = http("POST", "/api/owner/campaigns/ai-draft", headers=OWNER, json={"objective": "Promo", "segment": "all"})
+    r = http("POST", "/api/owner/campaigns/ai-draft", headers=OWNER, json={"objective": "Promo -10 %", "segment": "all"})
     ex2 = r.json()["ai_example_id"]
     http("POST", "/api/owner/campaigns/compose", headers=OWNER, json={
         "title": "Ma promo à moi", "message": "Bonjour {prénom}, venez Karim vous offre le shampoing !", "audience": {"mode": "all"},
@@ -122,7 +122,7 @@ def main():
     check("edited by the owner → edited, his words kept (scrubbed)", e2["status"] == "edited" and e2["similarity"] < 0.97
           and e2["final"]["title"] == "Ma promo à moi" and "Karim" not in e2["final"]["message"], e2)
 
-    r = http("POST", "/api/owner/campaigns/ai-draft", headers=OWNER, json={"objective": "Brouillon", "segment": "all"})
+    r = http("POST", "/api/owner/campaigns/ai-draft", headers=OWNER, json={"objective": "Brouillon -10 %", "segment": "all"})
     ex3 = r.json()["ai_example_id"]
     d = http("POST", "/api/owner/campaigns/compose", headers=OWNER, json={
         "title": "Votre coupe vous attend", "message": "x", "audience": {"mode": "all"}, "draft": True, "ai_example_id": ex3}).json()

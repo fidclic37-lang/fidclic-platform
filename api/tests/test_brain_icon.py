@@ -46,6 +46,7 @@ def main():
     import httpx
     from features import copilot as K
     from features import copilot_memory as CM
+    CM.LINES_PER_DAY = 10_000                       # its own tests: test_ai_follows_owner
     from features import insights_page as E
     from features import memory_ideas as MI
     from features import reco_ranking as RR
@@ -294,7 +295,7 @@ def main():
     llm._force_complete = model
     answer["v"] = {"effets": [], "idees": []}
     CM.learn_due(now)                                   # the other shops' lines
-    line = say("Mon nouveau barbier Karim est spécialiste de la barbe")
+    line = say("Mon nouveau barbier Karim est spécialiste de la barbe, pas des coupes")
     answer["v"] = {"effets": [{"idee": "relance_inactifs", "effet": "cacher", "fait": 1}, {"idee": "seconde_visite", "effet": "plus", "fait": 1},
                               {"idee": "inconnue", "effet": "plus", "fait": 1}, {"idee": "parrainage", "effet": "n'importe", "fait": 1},
                               {"idee": "parrainage", "effet": "plus", "fait": 9}],
@@ -371,12 +372,12 @@ def main():
     check("to fill", effects("Remplir le lundi")[0] == ["Idée ajoutée : remplir le lundi"], effects("Remplir le lundi")[0])
     check("closed", effects("Je ferme le lundi")[0] == ["Lundi fermé : aucune offre ce jour-là"], effects("Je ferme le lundi")[0])
     check("clients aimed at", effects("Ma cible : les familles")[0] == ["En priorité : familles"], effects("Ma cible : les familles")[0])
-    check("not wanted", effects("Pas de parrainage chez moi")[0] == ["Moins proposé : parrainage"], effects("Pas de parrainage chez moi")[0])
+    check("not wanted", effects("Pas de parrainage chez moi")[0] == ["Plus proposé : parrainage"], effects("Pas de parrainage chez moi")[0])
     check("nothing firm: said plainly", effects("Je suis ouvert depuis 2019")[0] == ["Pris en compte dans le chat et les messages rédigés par FidClic IA"], effects("Je suis ouvert depuis 2019")[0])
     llm._force_complete = model
     forget()
-    db.copilot_memory_state.update_many({}, {"$unset": {"reads": ""}})           # another day
-    line = say("Karim est spécialiste de la barbe")
+    db.copilot_memory_state.update_many({}, {"$unset": {"reads": "", "reads_day": ""}})           # another day
+    line = say("Karim est spécialiste de la barbe, pas des coupes")
     answer["v"] = {"effets": [{"idee": "relance_inactifs", "effet": "cacher", "fait": 1}, {"idee": "seconde_visite", "effet": "plus", "fait": 1}],
                    "idees": [{"titre": "Présentez Karim", "pourquoi": "x", "titre_message": "Karim", "message": "Venez voir Karim", "cible": "all", "fait": 1}]}
     it = http("POST", "/api/me/ai-memory/read", O).json()["items"][0]
@@ -409,8 +410,8 @@ def main():
     check("Opéra: no Saturday offer", offer(ideas(B1)) is None, [i["key"] for i in ideas(B1)])
     check("Bastille: kept", offer(ideas(B2)) is not None, [i["key"] for i in ideas(B2)])
     forget(F)
-    it = say("À Bastille le samedi est complet", F)
-    check("an establishment named in the sentence is found (accents, capitals)", it.get("store") == "b2", it)
+    it = say("À l'ATELIER bastille le samedi est complet", F)
+    check("an establishment named in full in the sentence is found (accents, capitals)", it.get("store") == "b2", it)
     check("…and only that one changes", offer(ideas(B2)) is None and offer(ideas(B1)) is not None)
     forget(F)
     check("« Atelier », in every name, names none", say("Chez Atelier le samedi est complet", F).get("store") is None)

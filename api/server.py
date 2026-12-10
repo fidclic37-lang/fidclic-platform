@@ -8895,7 +8895,7 @@ def _call_anthropic(prompt: str) -> Optional[list]:
             },
             json={
                 "model": _route("campaign_recap"),
-                "max_tokens": 400,                  # no temperature: Claude 4.7+ refuses it
+                "max_tokens": 1400,                 # no temperature: Claude 4.7+ refuses it
                 **_llm_extras(_route("campaign_recap")),
                 "messages": [{"role": "user", "content": prompt}],
             },

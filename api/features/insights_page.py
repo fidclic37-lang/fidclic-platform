@@ -1218,7 +1218,29 @@ def template(key: str, day: Optional[int] = None, request: Request = None,
 def template_body(key: str, day: Optional[int] = None, request: Request = None,
                   source: Optional[str] = None, token_data: TokenData = None,
                   scope: Optional["S.Scope"] = None):
-    """What a campaign CTA pre-fills the composer with.
+    """What a campaign CTA pre-fills the composer with, in what the owner said
+    (« jamais de promo »: no offer in it, to the same clients)."""
+    scope = scope or S.resolve(token_data, request)
+    out = _template_body(key, day, request, source, token_data, scope)
+    if not isinstance(out, dict) or key.startswith("produit:"):      # « Créer une offre » on a product: he asks for one
+        return out
+    try:
+        from features import copilot_memory as CM
+        from services import said_guard as G
+        if G.offers(f"{out.get('title')} {out.get('message')}"):
+            cons = CM.constraints(token_data.tenant_id, getattr(token_data, "email", None), scope.ids)
+            if "offres" in cons["avoid"]:
+                out = {**out, "title": "👋 On vous attend",
+                       "message": "Cela nous ferait plaisir de vous revoir : passez nous voir, sur présentation de votre carte."}
+    except Exception as exc:
+        print(f"insights: the owner's words unavailable ({exc})")
+    return out
+
+
+def _template_body(key: str, day: Optional[int] = None, request: Request = None,
+                   source: Optional[str] = None, token_data: TokenData = None,
+                   scope: Optional["S.Scope"] = None):
+    """The message itself.
 
     When the template names an audience narrower than the composer's four
     cards — clients within 2 km, one-time new clients — its members are
@@ -1313,7 +1335,7 @@ def template_body(key: str, day: Optional[int] = None, request: Request = None,
         i = MI.template(key[4:], tid)
         if not i:
             raise HTTPException(status_code=404, detail="Cette idée n'existe plus.")
-        got = {"key": key, "title": i["head"], "message": i["message"], "segment": MI.TARGETS.get(i["target"], "all")}
+        got = {"key": key, "title": i["head"], "message": i["message"], "ai_written": True, "segment": MI.TARGETS.get(i["target"], "all")}
         if i["target"] == "nouveaux":
             got["audience"] = {"label": "Nouveaux clients", "hint": "Venus une seule fois", "ids": [c["id"] for c in _one_timers(shop)]}
         return got

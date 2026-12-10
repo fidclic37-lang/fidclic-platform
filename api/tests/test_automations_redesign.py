@@ -494,7 +494,7 @@ def main():
 
     print("\n11. Besoin d'inspiration ? — FidClic IA")
     from services import llm
-    llm._force_complete = lambda system, user: "TITRE: On vous attend mardi 🥐\nMESSAGE: {prénom}, mardi chez {nom_commerce} c'est croissant offert !"
+    llm._force_complete = lambda system, user: "TITRE: On vous attend mardi 🥐\nMESSAGE: {prénom}, mardi chez {nom_commerce} c'est croissant chaud !"
     r = http("POST", "/api/owner/automations/ai-draft", json={"objective": "faire revenir les clients le mardi"})
     d = r.json()
     check("FidClic IA writes the title and the message", r.status_code == 200 and d["title"].startswith("On vous attend")
