@@ -360,12 +360,12 @@ def main():
     # ---- the assistant ---------------------------------------------------------------------
     print("\nL'assistant")
     llm._force_complete = lambda system, user: (
-        "TITRE: Votre café vous attend ☕\nMESSAGE: Revenez cette semaine, une surprise vous attend.")
+        "TITRE: Votre café vous attend ☕\nMESSAGE: Revenez cette semaine, on vous garde une place.")
     draft = C.ai_draft(C.Draft(objective="faire revenir les clients inactifs",
                                segment="inactive"), token_data=TD())
     check("the assistant returns a title", draft["title"] == "Votre café vous attend ☕")
     check("the assistant returns a message",
-          draft["message"] == "Revenez cette semaine, une surprise vous attend.")
+          draft["message"] == "Revenez cette semaine, on vous garde une place.")
     before = db.campaigns.count_documents({})
     C.ai_draft(C.Draft(objective="promouvoir une offre"), token_data=TD())
     check("the assistant never sends anything by itself",
@@ -378,11 +378,11 @@ def main():
           len(long_draft["title"]) == C.TITLE_MAX and len(long_draft["message"]) == C.MESSAGE_MAX)
 
     llm._force_complete = lambda system, user: (
-        "Votre café vous attend. Revenez cette semaine, une surprise vous attend.")
+        "Votre café vous attend. Revenez cette semaine, on vous garde une place.")
     block = C.ai_draft(C.Draft(objective="test"), token_data=TD())
     check("a model that ignores the format is split, not refused",
           block["title"] == "Votre café vous attend"
-          and block["message"] == "Revenez cette semaine, une surprise vous attend.")
+          and block["message"] == "Revenez cette semaine, on vous garde une place.")
 
     llm._force_complete = lambda system, user: ""
     try:

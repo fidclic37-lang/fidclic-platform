@@ -9,6 +9,7 @@ import {
 import { ownerAPI } from '../../lib/api';
 import LockScreenPreview from './LockScreenPreview';
 import GeoZoneMap from './GeoZoneMap';
+import AiWritten from '../AiWritten';
 import { EMOJIS } from '../campagnes/kinds';
 
 /**
@@ -923,6 +924,7 @@ export default function NouvelleEditor({ page, row, ai, onReload }) {
       <textarea ref={bodyRef} className={`${field} min-h-[96px] resize-y`} value={cur.body} maxLength={BODY_MAX} onFocus={() => { lastFocus.current = 'body'; }}
                 onChange={(e) => setCur({ body: e.target.value })} placeholder="Ex. Une offre spéciale vous attend sur votre carte de fidélité 🎁" />
       <span className="mt-1 block text-right text-[12px] text-[#64748B]">{cur.body.length}/{BODY_MAX}</span>
+      {ai?.body && cur.body === ai.body.slice(0, BODY_MAX) && <AiWritten />}
       <p className="text-[14px] font-bold text-[#0B1C3F]">Variables personnalisées</p>
       <p className="mb-2 text-[12px] text-[#64748B]">Cliquez pour les ajouter à votre message.</p>
       <div className="flex flex-wrap items-center gap-2">

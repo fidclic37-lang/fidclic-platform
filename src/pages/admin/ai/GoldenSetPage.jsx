@@ -59,7 +59,8 @@ const VERDICT = {
   fixed: ['Mieux', 'bg-[#EEF3FF] text-[#2F6BFF]'], both_bad: ['Problème avant et après', 'bg-[#FFF7ED] text-[#9A3412]'],
   fallback: ['Réponse modèle (pas de modèle)', 'bg-[#F1F5F9] text-[#475569]'],
 };
-const PROBLEM = { anglais: 'pas en français', contact: 'donne un téléphone ou un e-mail', trop_long: 'trop long', montant: 'montant jamais lu' };
+const PROBLEM = { anglais: 'pas en français', contact: 'donne un téléphone ou un e-mail', trop_long: 'trop long', montant: 'montant jamais lu',
+  offre_inventee: 'offre inventée', lien_invente: 'lien inventé', chiffre_invente: 'chiffre inventé', jour_exclu: 'jour complet ou fermé', sujet_refuse: 'sujet refusé' };
 const MODELS = [['', 'Le modèle actuel'], ['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-opus-5-5', 'Opus 5.5'], ['claude-fable-5-1', 'Fable 5.1']];
 const STOP = { budget: 'arrêté : son budget est atteint', global: 'arrêté : la limite IA du jour est proche', 'aucune question': 'aucune vraie question à rejouer' };
 

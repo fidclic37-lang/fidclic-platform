@@ -3526,19 +3526,14 @@ def ai_draft(body: IdeaIn, token_data: TokenData = Depends(require_role(EDITORS,
     user = (f"Commerce : {tenant.get('name') or 'un commerce'}. "
             f"Message automatique de fidélité. Objectif : {objective}. "
             "Tu peux utiliser {prénom} pour le prénom du client et {nom_commerce} pour le commerce. "
-            f"{PB.prompt_context(play, PB.paris_month())}")
-    try:                                          # « Ce que FidClic IA retient » (2026-10-30)
-        from features import copilot_memory as CM
-        said = CM.memory_block(token_data.tenant_id, getattr(token_data, "email", None))
-        if said:
-            user += "\n" + said
-    except Exception as exc:
-        print(f"automations: memory unavailable ({exc})")
+            f"{PB.prompt_context(play, PB.paris_month(), offer=False)}")
+    said, guard = CP.memory_brief(token_data.tenant_id, getattr(token_data, "email", None), objective)
+    user += "\n" + said
     try:
         from services import llm
         if llm._force_complete is None and not llm.is_configured():
             raise HTTPException(status_code=503, detail="FidClic IA n'est pas configurée sur cette installation.")
-        raw = llm.complete(CP._SYSTEM, user, max_tokens=180, temperature=0.7, feature="automation_ai")
+        raw = llm.complete(CP._SYSTEM, user, max_tokens=180, temperature=0.7, feature="automation_ai", check=guard)
         from features import ai_meter as AM
         if raw is None and AM.blocked_reason() in AM.LIMITS:
             raise HTTPException(status_code=429, detail=AM.limit_message())
@@ -3549,7 +3544,7 @@ def ai_draft(body: IdeaIn, token_data: TokenData = Depends(require_role(EDITORS,
         raise HTTPException(status_code=503, detail="FidClic IA ne répond pas pour le moment. Réessayez dans un instant.")
     title, message = CP._parse(raw)
     if not title or not message:
-        raise HTTPException(status_code=502, detail="FidClic IA n'a pas trouvé de message. Reformulez votre objectif.")
+        raise HTTPException(status_code=502, detail=CP.refused_detail() or "FidClic IA n'a pas trouvé de message. Reformulez votre objectif.")
     broken = PB.breaks_rules(play, f"{title} {message}")      # loi Évin, no CBD health claim
     if broken:
         raise HTTPException(status_code=503, detail=broken)

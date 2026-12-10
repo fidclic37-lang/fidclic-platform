@@ -1230,6 +1230,8 @@ def resume_due(at: Optional[datetime] = None) -> int:
 class Draft(BaseModel):
     objective: str
     segment: Optional[str] = "all"
+    title: Optional[str] = None                 # what the owner already wrote in the composer
+    offer: Optional[Dict[str, Any]] = None      # the one set in the composer: the only figure the IA may announce
 
 
 EXAMPLES = [
@@ -1281,6 +1283,40 @@ def _parse(raw: str) -> Tuple[str, str]:
     return _clean(title, TITLE_MAX), _clean(message, MESSAGE_MAX)
 
 
+def _offer_words(offer: Optional[Dict[str, Any]]) -> Optional[str]:
+    """« -10 % » from the composer's offer; a half-filled one says nothing."""
+    from features import campaign_kinds as K
+    try:
+        if isinstance(offer, dict) and offer.get("discount_type") in ("percent", "amount") and 0 < float(offer.get("discount_value") or 0) < 10_000:
+            return K.discount_label({"discount_type": offer["discount_type"], "discount_value": float(offer["discount_value"])})
+    except Exception:
+        pass
+    return None
+
+
+def memory_brief(tid: str, by: Optional[str], objective: str, offer: Optional[str] = None) -> Tuple[str, Any]:
+    """(what the IA is told before it writes to clients, the check of what it
+    wrote) — the owner's « Ce que FidClic IA retient » and the rule that it
+    announces nothing he did not write (services/said_guard, 2026-12-10)."""
+    from services import said_guard as G
+    said, cons = "", None
+    try:
+        from features import copilot_memory as CM
+        said = CM.memory_block(tid, by)
+        cons = CM.constraints(tid, by)
+    except Exception as exc:
+        print(f"campagnes: memory unavailable ({exc})")
+    wrote = f"{said}\n{offer or ''}"
+    return f"{said}\n{G.rules(cons, offer)}".strip(), G.checker(wrote, objective, cons)
+
+
+def refused_detail() -> Optional[str]:
+    """Why the last text was refused, in the owner's words."""
+    from features import ai_routing as R
+    from services import said_guard as G
+    return G.refusal(R.last_refusal())
+
+
 @router.post("/api/owner/campaigns/ai-draft")
 def ai_draft(req: Draft,
              token_data: TokenData = Depends(require_role(SENDERS, partial_ok=True))):
@@ -1300,7 +1336,7 @@ def ai_draft(req: Draft,
     from services import playbooks as PB
     play = PB.of(tenant)
     user = (f"Commerce : {tenant.get('name') or 'un commerce'}. "
-            f"Audience : {who}. Objectif : {objective}. {PB.prompt_context(play, PB.paris_month())}")
+            f"Audience : {who}. Objectif : {objective}. {PB.prompt_context(play, PB.paris_month(), offer=False)}")
     # What this shop's own campaigns taught (features/campaign_learning.py):
     # the IA writes in the style that brought clients back here.
     try:
@@ -1310,13 +1346,11 @@ def ai_draft(req: Draft,
             user += " " + hints
     except Exception as exc:
         print(f"campagnes: learning hints unavailable ({exc})")
-    try:                                          # « Ce que FidClic IA retient » (2026-10-30)
-        from features import copilot_memory as CM
-        said = CM.memory_block(token_data.tenant_id, getattr(token_data, "email", None))
-        if said:
-            user += "\n" + said
-    except Exception as exc:
-        print(f"campagnes: memory unavailable ({exc})")
+    offer, own = _offer_words(req.offer), _clean(req.title or "", TITLE_MAX)
+    if own and own != objective:
+        user += f" Titre déjà choisi : {own}."
+    said, guard = memory_brief(token_data.tenant_id, getattr(token_data, "email", None), f"{objective}\n{own}", offer)
+    user += "\n" + said
     try:
         from services import llm
         # Say which of the two it is: "reformulez" is the wrong advice when the
@@ -1325,7 +1359,7 @@ def ai_draft(req: Draft,
             raise HTTPException(
                 status_code=503,
                 detail="L'assistant n'est pas configuré sur cette installation.")
-        raw = llm.complete(_SYSTEM, user, max_tokens=180, temperature=0.7, feature="campaign_ai")
+        raw = llm.complete(_SYSTEM, user, max_tokens=180, temperature=0.7, feature="campaign_ai", check=guard)
         from features import ai_meter as AM
         if raw is None and AM.blocked_reason() in AM.LIMITS:
             raise HTTPException(status_code=429, detail=AM.limit_message())
@@ -1338,7 +1372,7 @@ def ai_draft(req: Draft,
     title, message = _parse(raw or "")
     if not title or not message:
         raise HTTPException(status_code=503,
-                            detail="L'assistant n'a pas pu rédiger ce message. Reformulez votre objectif.")
+                            detail=refused_detail() or "L'assistant n'a pas pu rédiger ce message. Reformulez votre objectif.")
     # the trade's rules hold on what the IA wrote (loi Évin, no CBD health claim)
     broken = PB.breaks_rules(play, f"{title} {message}")
     if broken:

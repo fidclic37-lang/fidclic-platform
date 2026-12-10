@@ -95,7 +95,7 @@ PRICES: Dict[str, Tuple[float, float, float, float]] = {
     "meta/llama": (0.59, 0.79, 0.0, 0.59),
     "gemini-": (0.10, 0.40, 0.0, 0.10),
 }
-OUT_CAPS = {"menu_import": 4000, "invoice_ocr": 1000}
+OUT_CAPS = {"menu_import": 4000, "invoice_ocr": 1000, "copilot_memory": 4000, "copilot": 2500}
 OUT_CAP = 1500
 CACHE_FEATURES = {"copilot"}         # several rounds on the same long rules: Anthropic's cache pays
 CACHE_MIN_CHARS = 8000
@@ -773,7 +773,7 @@ def _call(provider: str, model: str, url: str, headers: Dict[str, str], body: Di
     _record(tid, user, feature, provider, model, "refused" if refused else "ok",
             ((data.get("stop_details") or {}).get("category") or "refus") if refused else None,
             u=u, eur=eur, ms=ms, served_by=served)
-    if ckey and not refused:                 # a refusal is asked again next time, never replayed
+    if ckey and not refused and data.get("stop_reason") != "max_tokens":   # a refusal, an answer cut short: asked again, never replayed
         _db.ai_cache.update_one({"_id": ckey}, {"$set": {"data": data, "exp": _now() + timedelta(seconds=cache_ttl)}}, upsert=True)
     try:
         _alerts_after(tid)

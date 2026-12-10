@@ -10,7 +10,8 @@ import { AiTabs } from './shared';
    answers. A change applies at once; the page asks for a Golden set run until
    one has tested this table (api/features/ai_routing.py). */
 
-const WHY = { anglais: 'en anglais', contact: 'téléphone ou e-mail', trop_long: 'trop longue', montant: 'montant jamais lu' };
+const WHY = { anglais: 'en anglais', contact: 'téléphone ou e-mail', trop_long: 'trop longue', montant: 'montant jamais lu',
+  offre_inventee: 'offre inventée', lien_invente: 'lien inventé', chiffre_invente: 'chiffre inventé', jour_exclu: 'jour complet ou fermé', sujet_refuse: 'sujet refusé' };
 const eur = (v) => `${Number(v || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
 const price = (m) => `${String(m.in).replace('.', ',')} / ${String(m.out).replace('.', ',')} $`;
 
