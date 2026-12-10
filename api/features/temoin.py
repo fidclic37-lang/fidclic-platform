@@ -60,6 +60,11 @@ they cancel out.
                  Analyses. Only the counts are shown, never the témoin's
                  names, so the owner cannot message them aside and break it.
 
+    What was     for a send from PR D on, that habit is checked against the
+    expected     shop's own ordinary days (features/usual_return), then
+                 corrected by what its big sends' témoin — else its
+                 sector's — really did (own_check). Frozen at the send.
+
 Campaigns keep the témoin in `campaigns.holdout_ids` (`recipient_ids` stays
 « sent to »). Automations write an `automation_log` row with status
 « holdout » and no message, so « once per absence » and cool-downs treat the
@@ -98,6 +103,8 @@ AVG_DAYS, AVG_MAX_SENDS, AVG_MAX_ROWS = 365, 20, 3000
 SECTOR_MIN_SHOPS = 3             # never another shop's own figure
 SECTOR_KEY = "send_lift_by_sector"
 SECTOR_EVERY, SECTOR_TTL_S = timedelta(hours=24), 600
+CHECK_SENDS, CHECK_WEIGHT = 10, 10       # PR D: big sends read to check the expected, and what doubt weighs (clients)
+CHECK_MIN, CHECK_MAX = 0.5, 2.0
 
 HABITS = "campaign_habits"       # each no-témoin send's habit, snapshotted at the send
 
@@ -108,9 +115,12 @@ _db = None
 def init(db):
     global _db
     _db = db
+    from features import usual_return as U
     W.init(db)
+    U.init(db)
     try:
         db[HABITS].create_index("campaign_id", unique=True)
+        db[HABITS].create_index([("tenant_id", 1), ("held_end", -1)])
     except Exception:
         pass
 
@@ -283,22 +293,96 @@ def _small_rows(c: Dict[str, Any]) -> List[Row]:
 
 
 def snapshot(tid: str, c: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """This send's habit, written once (at the send, or the first time it is
-    read) from the visits before it — never rewritten."""
-    if not c or not c.get("id") or c.get("tenant_id") not in (None, tid) or not small_send(c):
+    """What this send's clients would have done anyway, written once (at the
+    send, or the first time it is read) from the visits before it — never
+    rewritten. A big send keeps its held clients' alone, to check the
+    expected against (own_check)."""
+    if not c or not c.get("id") or c.get("tenant_id") not in (None, tid):
         return None
+    if not small_send(c):
+        return _held_snapshot(tid, c)
     q = {"tenant_id": tid, "campaign_id": c["id"]}
     have = _db[HABITS].find_one(q, {"_id": 0})
     if have:
         return have
     rows = _small_rows(c)
-    p = [[r[0], round(x, 6)] for r, x in zip(rows, _chances(tid, rows))]
-    doc = {**q, "sent_at": rows[0][1], "n": len(p), "expected": sum(x for _, x in p), "p": p, "taken_at": _now()}
+    doc = {**q, "sent_at": rows[0][1], "n": len(rows), "taken_at": _now(), "basis": "habitudes"}
+    usual = _usual(tid, c, [r[0] for r in rows])
+    if usual:
+        check = _check(tid, rows[0][1])
+        doc.update(basis="boutique", **({"check": check} if check else {}))
+        from features import usual_return as U
+        by = [min(U.MAX_CHANCE, usual[r[0]] * (check or {}).get("factor", 1.0)) for r in rows]
+    else:
+        by = _chances(tid, rows)
+    p = [[r[0], round(x, 6)] for r, x in zip(rows, by)]
+    doc.update(p=p, expected=sum(x for _, x in p))
+    return _keep(q, doc)
+
+
+def _keep(q: Dict[str, Any], doc: Dict[str, Any]) -> Dict[str, Any]:
     try:
         _db[HABITS].update_one(q, {"$setOnInsert": doc}, upsert=True)
     except Exception:
         pass                                     # two first reads at once: either row is right
     return _db[HABITS].find_one(q, {"_id": 0}) or doc
+
+
+# ---------------------------------------------------------------------------
+# The expected, checked against what really happens (PR D)
+# ---------------------------------------------------------------------------
+def _usual(tid: str, c: Dict[str, Any], ids: List[str]) -> Optional[Dict[str, float]]:
+    """Each client's chance from the shop's own ordinary days; None for a send
+    from before these rules, or when they cannot tell (the formula stays)."""
+    since, at = W.calibrated_since(), _aware(c.get("sent_at"))
+    if since is None or at < since:
+        return None
+    from features import usual_return as U
+    try:
+        return U.chances(tid, ids, at, (W.campaign_end(c) - at).total_seconds() / 86400)
+    except Exception as exc:
+        print(f"temoin: ordinary days skipped for {c.get('id')}: {exc}")
+        return None
+
+
+def _held_snapshot(tid: str, c: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What was expected of the clients a big send holds back: they get no
+    message, so what they really do shows how right it was."""
+    if len(c.get("holdout_ids") or []) < MIN_HOLD or not _aware(c.get("sent_at")):
+        return None
+    q = {"tenant_id": tid, "campaign_id": c["id"]}
+    have = _db[HABITS].find_one(q, {"_id": 0})
+    usual = None if have else _usual(tid, c, c["holdout_ids"])
+    if not usual:
+        return have
+    return _keep(q, {**q, "sent_at": _aware(c["sent_at"]), "held_end": W.campaign_end(c), "taken_at": _now(),
+                     "held": [[cid, round(usual[cid], 6)] for cid in c["holdout_ids"]]})
+
+
+def own_check(tid: str, at: datetime) -> Optional[float]:
+    """How many of this shop's held clients came for one expected, over its
+    last big sends finished by `at`; None under MIN_HOLD of them."""
+    sends = list(_db[HABITS].find({"tenant_id": tid, "held_end": {"$gt": at - timedelta(days=AVG_DAYS), "$lte": at}},
+                                  {"_id": 0, "held": 1, "sent_at": 1, "held_end": 1}
+                                  ).sort("held_end", -1).limit(CHECK_SENDS))
+    rows: List[Row] = [(cid, _aware(s["sent_at"]), True, _aware(s["held_end"])) for s in sends for cid, _ in s.get("held") or []]
+    if len(rows) < MIN_HOLD:
+        return None
+    said = sum(float(x) for s in sends for _, x in s["held"])
+    came = measure(tid, rows, at)["temoin"]["came"]
+    return round(min(CHECK_MAX, max(CHECK_MIN, (came + CHECK_WEIGHT) / (said + CHECK_WEIGHT))), 3)
+
+
+def _check(tid: str, at: datetime) -> Optional[Dict[str, Any]]:
+    """What the big sends' témoin says of the expected: the shop's own, else
+    its sector's (never said which shops)."""
+    own = own_check(tid, at)
+    if own is not None:
+        return {"source": "boutique", "factor": own}
+    from features import client_brain as CB
+    t = _db.tenants.find_one({"id": tid}, {"_id": 0, "sector": 1}) or {}
+    of = _sector_doc().get("check", {}).get(CB.sector_key(t.get("sector")))
+    return {"source": "secteur", "factor": of} if of is not None else None
 
 
 def _known(c: Dict[str, Any], snap: Optional[Dict[str, Any]]) -> Chances:
@@ -495,9 +579,11 @@ def campaign_block(tid: str, c: Dict[str, Any], now: Optional[datetime] = None) 
 
 
 def _small_block(tid: str, c: Dict[str, Any], now: Optional[datetime]) -> Dict[str, Any]:
-    out = measure(tid, _small_rows(c), now, _known(c, snapshot(tid, c)))
+    snap = snapshot(tid, c)
+    out = measure(tid, _small_rows(c), now, _known(c, snap))
     end = W.campaign_end(c)
     out.update(method="attendus", why=_why(c), window_days=W.campaign_days(c),
+               basis=(snap or {}).get("basis") or "habitudes",
                ready_on=end.isoformat() if end else None,
                counts={"sent": len(c.get("recipient_ids") or []), "temoin": 0})
     return _steady(tid, c, out)
@@ -521,12 +607,17 @@ def shop_average(tid: str, before: datetime, but: Optional[str] = None) -> Optio
     small: List[Row] = []
     known: Chances = {}
     picked = []
+    sure = W.calibrated_since()
+    if sure and before < sure:
+        sure = None
     for c in _db.campaigns.find({"tenant_id": tid, "sent_at": {"$gte": before - timedelta(days=AVG_DAYS), "$lt": before}},
                                 {"_id": 0, "id": 1, "recipient_ids": 1, "holdout_ids": 1, "sent_at": 1, "kind": 1,
                                  "offer": 1, "event": 1, "defi": 1, "visible_until": 1}
                                 ).sort("sent_at", -1).limit(3 * AVG_MAX_SENDS):
         if c.get("id") == but or len(c.get("recipient_ids") or []) < 2 or W.campaign_end(c) > before:
             continue
+        if sure and not c.get("holdout_ids") and _aware(c["sent_at"]) < sure:
+            continue                                 # its expected was the formula's, wrong (PR D)
         picked.append(c)
         if c.get("holdout_ids"):
             held += _rows_campaign(c)
@@ -549,16 +640,20 @@ def shop_average(tid: str, before: datetime, but: Optional[str] = None) -> Optio
     return brought / n if n else None
 
 
-_sector_cache: Dict[str, Tuple[float, Dict[str, float]]] = {}
+_sector_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
+def _sector_doc() -> Dict[str, Any]:
+    hit = _sector_cache.get("doc")
+    if hit and time.monotonic() - hit[0] < SECTOR_TTL_S:
+        return hit[1]
+    doc = _db.platform_settings.find_one({"key": SECTOR_KEY}, {"_id": 0, "by": 1, "check": 1}) or {}
+    _sector_cache["doc"] = (time.monotonic(), doc)
+    return doc
 
 
 def _sector_averages() -> Dict[str, float]:
-    hit = _sector_cache.get("by")
-    if hit and time.monotonic() - hit[0] < SECTOR_TTL_S:
-        return hit[1]
-    by = (_db.platform_settings.find_one({"key": SECTOR_KEY}, {"_id": 0, "by": 1}) or {}).get("by") or {}
-    _sector_cache["by"] = (time.monotonic(), by)
-    return by
+    return _sector_doc().get("by") or {}
 
 
 def learn_sectors(now: Optional[datetime] = None) -> Dict[str, float]:
@@ -572,13 +667,17 @@ def learn_sectors(now: Optional[datetime] = None) -> Dict[str, float]:
         if t.get("id") and key != "other":               # « other » is not a trade
             shops[key].append(t["id"])
     by: Dict[str, float] = {}
+    check: Dict[str, float] = {}                         # PR D: what their big sends' témoin says of the expected
     for key, ids in shops.items():
         if len(ids) < SECTOR_MIN_SHOPS:
             continue
         got = [a for a in (shop_average(i, now) for i in ids) if a is not None]
         if len(got) >= SECTOR_MIN_SHOPS:
             by[key] = round(median(got), 2)
-    _db.platform_settings.update_one({"key": SECTOR_KEY}, {"$set": {"key": SECTOR_KEY, "by": by, "at": now}}, upsert=True)
+        said = [f for f in (own_check(i, now) for i in ids) if f is not None]
+        if len(said) >= SECTOR_MIN_SHOPS:
+            check[key] = round(median(said), 3)
+    _db.platform_settings.update_one({"key": SECTOR_KEY}, {"$set": {"key": SECTOR_KEY, "by": by, "check": check, "at": now}}, upsert=True)
     _sector_cache.clear()
     return by
 
@@ -586,7 +685,7 @@ def learn_sectors(now: Optional[datetime] = None) -> Dict[str, float]:
 def learn_due(now: Optional[datetime] = None) -> Optional[Dict[str, float]]:
     """The tick's call: the sectors, relearned once a day."""
     now = now or _now()
-    W.steady_since()                                     # starts the rules with the first tick
+    W.steady_since(), W.calibrated_since()               # start the rules with the first tick
     at = _aware((_db.platform_settings.find_one({"key": SECTOR_KEY}, {"_id": 0, "at": 1}) or {}).get("at"))
     return None if at and now - at < SECTOR_EVERY else learn_sectors(now)
 

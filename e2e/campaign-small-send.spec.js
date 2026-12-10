@@ -93,6 +93,7 @@ test('a small send: its odd number pulled toward the average, the real one kept'
   const pulled = { ...done, extra_clients: 1, extra_revenue: 23.3, points: 11.7, headline: 'clients',
     raw: { extra_clients: 4, extra_revenue: 80, points: 40 }, steady: { source: 'shop', points: 6 } };
   const sector = { ...pulled, steady: { source: 'sector', points: null } };
+  const usual = { ...done, basis: 'boutique', expected_clients: 3.2, extra_clients: 2, extra_revenue: 36, points: 18, headline: 'clients' };
   const alone = { ...done, extra_clients: 4, extra_revenue: 80, points: 40, headline: 'clients' };
   const same = { ...pulled, extra_clients: 4, extra_revenue: 78 };
   let shown = pulled;
@@ -130,9 +131,19 @@ test('a small send: its odd number pulled toward the average, the real one kept'
   await expect(res.getByTestId('temoin-steady')).toHaveText('Chiffre rapproché de la moyenne des commerces de votre secteur.');
   await expect(res.getByTestId('temoin-steady-how')).not.toContainText('sur 100');
 
+  // PR D: what they would have done anyway, from the shop's own past
+  res = await open(usual);
+  await expect(res.getByTestId('uplift')).toHaveText('≈ +2 clients revenus grâce à FidClic');
+  await expect(res.getByTestId('temoin-usual')).toContainText('5 clients revenus sur 10. Sans message, sur la même durée, des clients comme eux auraient été environ 3 à venir');
+  await expect(res.getByTestId('temoin-usual')).toContainText('2 clients de plus, soit 36');
+  await expect(res.getByTestId('temoin-how')).not.toContainText('leurs habitudes en annonçaient');
+  await page.screenshot({ path: 'test-results/campaign-usual.png' });
+
   res = await open(alone);                                          // no average: nothing said
   await expect(res.getByTestId('uplift')).toHaveText('≈ +4 clients revenus grâce à FidClic');
   await expect(res.getByTestId('temoin-steady')).toHaveCount(0);
+  await expect(res.getByTestId('temoin-usual')).toHaveCount(0);     // an older send: from habits
+  await expect(res.getByTestId('temoin-how')).toContainText('leurs habitudes en annonçaient 1');
 
   res = await open(same);                                           // pulled, but the number shown is the same
   await expect(res.getByTestId('temoin-steady')).toHaveCount(0);
