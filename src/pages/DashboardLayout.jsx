@@ -793,9 +793,9 @@ const DashboardLayout = () => {
              style={{ background: '#0B1C3F', color: '#fff' }}>
           <Eye size={16} className="shrink-0" />
           {user.view_as.can_edit ? (
-            <span className="min-w-0 flex-1">Vous êtes dans le compte de <strong>{user.tenant_name}</strong> avec un <strong>accès complet</strong>, ouvert par {user.view_as.by}. Chaque modification est enregistrée à votre nom dans le journal.</span>
+            <span className="min-w-0 flex-1">Vous êtes dans le compte de <strong translate="no" className="notranslate">{user.tenant_name}</strong> avec un <strong>accès complet</strong>, ouvert par {user.view_as.by}. Chaque modification est enregistrée à votre nom dans le journal.</span>
           ) : (
-            <span className="min-w-0 flex-1">Vue en <strong>lecture seule</strong> du compte de <strong>{user.tenant_name}</strong>, ouverte par {user.view_as.by}. Aucune modification n'est possible.</span>
+            <span className="min-w-0 flex-1">Vue en <strong>lecture seule</strong> du compte de <strong translate="no" className="notranslate">{user.tenant_name}</strong>, ouverte par {user.view_as.by}. Aucune modification n'est possible.</span>
           )}
           <button type="button" onClick={logout} className="rounded-lg px-3 py-1.5 font-medium" style={{ background: 'rgba(255,255,255,.16)', color: '#fff' }}>Quitter la vue</button>
           <button type="button" onClick={() => setViewBar(false)} aria-label="Réduire le bandeau"
@@ -816,7 +816,7 @@ const DashboardLayout = () => {
                   title={`Vue du compte de ${user.tenant_name}`}
                   className="flex items-center gap-1.5 rounded-full px-1 py-0.5 font-medium">
             <Eye size={14} className="shrink-0" />
-            <span className="max-w-[140px] truncate">{user.tenant_name}</span>
+            <span translate="no" className="notranslate max-w-[140px] truncate">{user.tenant_name}</span>
           </button>
           <button type="button" onClick={logout} className="rounded-full px-2.5 py-1 font-semibold"
                   style={{ background: 'rgba(255,255,255,.16)', color: '#fff' }}>Quitter</button>

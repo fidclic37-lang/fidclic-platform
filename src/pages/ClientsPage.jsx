@@ -859,11 +859,19 @@ export default function ClientsPage() {
       )}
 
       {/* search */}
-      <div className="relative mb-4">
+      <div className="mb-4">
+        <div className="relative">
         <Search size={16} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
         <input value={typed} onChange={(e) => setTyped(e.target.value)}
-               placeholder="Rechercher un client (nom, email, téléphone…)"
+               placeholder="Rechercher un client (nom, email, téléphone…) ou un détail : Apple Wallet, site web, inactif, 25 ans…" aria-label="Rechercher un client"
                className="w-full rounded-2xl border border-[#E6EEFB] bg-white py-3.5 pl-11 pr-4 text-[13px] text-[#0B1C3F] shadow-[0_18px_40px_-34px_rgba(11,28,63,.45)] outline-none placeholder:text-[#94A3B8] focus:border-[#2F6BFF]" />
+        </div>
+        {/* a word of their details (Apple Wallet, site web…): how it was understood */}
+        {search && feed.search_read?.length > 0 && (
+          <p data-testid="search-read" className="mt-1.5 pl-4 text-[12px] text-[#475569]">
+            Recherche : <span className="font-semibold text-[#0B1C3F]">{feed.search_read.join(' · ')}</span>
+          </p>
+        )}
       </div>
 
       {/* filters */}

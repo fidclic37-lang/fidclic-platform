@@ -1720,7 +1720,12 @@ _SYSTEM = (
     "(« 252 visites ÷ 5 samedis = 50,4 »), en 200 mots au plus. Ne dis JAMAIS que tu ne sais pas comment un chiffre "
     "est calculé, que tu n'en as pas le détail, ni d'aller le chercher ailleurs. Si une moyenne entre dans ta "
     "réponse, dis toujours sur quoi elle porte (quels jours, quelle période). Si tu t'es trompé de chiffre, dis-le "
-    "et donne le bon."
+    "et donne le bon. "
+    "Mise en forme : le commerçant lit vite, sur son téléphone. Commence par UNE phrase courte qui répond, avec le "
+    "chiffre clé en **gras**. Dès qu'il y a plusieurs chiffres, clients ou idées : un retour à la ligne puis une ligne "
+    "chacun, « - Libellé : valeur », six lignes au plus ; jamais de liste à l'intérieur d'une phrase. Finis, s'il le "
+    "faut, par une phrase après une ligne vide. Mots de tous les jours, pas de titre, de tableau ni de jargon, et pas de "
+    "division (« 874 ÷ 1 069 ») quand le commerçant n'a pas demandé le calcul."
 )
 
 
@@ -1778,6 +1783,19 @@ def _actions(intents: List[str], recs_by_key: Dict[str, Any], locked: Any = ()) 
     return out[:3]
 
 
+def _page_read(actions: List[Dict[str, Any]], sources: List[Dict[str, str]]) -> List[Dict[str, Any]]:
+    """« Ouvrir les analyses » under an answer about the campaigns opened the
+    wrong page (2026-12-10): the button opens what was read instead."""
+    from features import calculs as CX
+    pages = [s for s in sources if s.get("to") and not s["to"].startswith(CX.TO) and s["to"].startswith("/dashboard/")]
+    if not pages or any(s["to"].startswith("/dashboard/analytics") for s in pages):
+        return actions
+    name = re.sub(r"\s*\(.*", "", pages[0]["label"]).strip()
+    out = [{"label": f"Ouvrir : {name}", "kind": "navigate", "to": pages[0]["to"]}
+           if a.get("to") == "/dashboard/analytics" else a for a in actions]
+    return out
+
+
 def _with_tools(token_data: TokenData, request, scope, base: str, sources: List[Dict[str, str]],
                 given: Optional[List[Dict[str, Any]]] = None) -> Optional[str]:
     """The model reads the shop's data with the read-only tools of this
@@ -1809,7 +1827,7 @@ def _with_tools(token_data: TokenData, request, scope, base: str, sources: List[
             r = CT.run(token_data, request, scope, call["nom"], call["args"], _now())
             results.append({"outil": call["nom"], "args": call["args"],
                             **({"resultat": r["data"]} if r["ok"] else {"erreur": r["erreur"]})})
-            if r["ok"] and r["source"] not in sources:
+            if r["ok"] and r["source"]["label"] not in {x["label"] for x in sources}:
                 sources.append(r["source"])
     return None
 
@@ -1967,6 +1985,8 @@ def answer(token_data: TokenData, request, message: str, record: bool = True) ->
     actions = ([how["action"]] if how["action"] else []) if how else _actions(intents, by_key, facts.get("acces_limite") or ())
     if how_asked or explained:
         actions = [CX.action(calc)]
+    elif source == "model":
+        actions = _page_read(actions, sources)
     return {"reply": reply, "source": source, "sources": sources, "actions": actions,
             "remembered": remembered, "kept": kept, "email": email, "view_by": view_by}
 

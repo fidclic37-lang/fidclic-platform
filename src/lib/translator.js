@@ -305,6 +305,7 @@ const PROTECTED = new Set(['fidclic', 'fid', 'clic', 'fidclic ia', 'fidclic ai']
 // list of stores is read again) may have been translated meanwhile — « ROYAL
 // TRIM LIBERTÉ » read « ROYAL TRIM FREEDOM » (user, 2026-10-13). Protecting
 // it puts the name back wherever it was already replaced.
+export const protectedNames = () => [...PROTECTED];
 export function protectNames(names) {
   let added = false;
   (names || []).forEach((n) => {

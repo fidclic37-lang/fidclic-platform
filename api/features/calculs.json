@@ -431,6 +431,15 @@
   "mots": "sources acquisition;origine des clients",
   "type": "exact"
  },
+ "source_site_web": {
+  "page": "customers",
+  "t": "Clients venus du site web",
+  "what": "Les clients qui se sont inscrits à votre fidélité depuis votre propre site internet, et non au comptoir.",
+  "how": "Un client est compté « Site web » dans deux cas : 1) il a ouvert votre lien d'inscription « Site web » (Paramètres › Lien d'inscription › Un lien par canal), celui que vous mettez sur votre site ; 2) il a ouvert votre lien simple et répondu « Site web » à la question « Comment nous avez-vous connu ? ». Ce n'est pas une vente en ligne, ni une visite de votre site : seulement l'endroit d'où vient son inscription. Vous pouvez la corriger dans sa fiche.",
+  "why": "Pour savoir si votre site vous amène des clients.",
+  "mots": "site web;source site web;clients site web;clients du site;website;website customer;website customers;customers from website;web site",
+  "type": "exact"
+ },
  "places": {
   "page": "analytics",
   "t": "D'où viennent vos clients",
