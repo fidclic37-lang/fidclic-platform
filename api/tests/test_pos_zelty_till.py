@@ -207,6 +207,10 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     print("\nReading a card")
     S = "/api/pos/zelty/till/scan"
 
+    def closed():
+        """The orders left open by the checks above no longer count against a card (2 open at most)."""
+        db.pos_order_cards.update_many({}, {"$set": {"done_at": now}})
+
     def scan(code, oid=1, till=None, rid=119, total=2500):
         return http("POST", S, till=TILL if till is None else till, json={"code": code, "order_id": oid, "restaurant_id": rid, "total_cents": total})
 
@@ -249,6 +253,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
           db.customers.find_one({"id": "c6"})["visits"] == 2 and db.pos_tickets.find_one({"ticket_id": "6"})["status"] == "matched")
 
     # ---------------------------------------------------------------- the reward
+    closed()
     print("\nThe reward, not set by the owner yet")
     d = scan("FT-BBB222", oid=10).json()
     check(f"a reward is waiting: said, no amount ({d['reward']})", d["reward"]["state"] == "manual" and d["reward"]["name"] == "Un burger offert" and not d["reward"].get("cents"))
@@ -270,6 +275,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     def say(oid, applied, till=None, cents=1000, total=2500):
         return http("POST", RW, till=till or TILL, json={"order_id": oid, "applied": applied, "cents": cents, "total_cents": total})
 
+    closed()
     print("\nApplied on the till, then the order ends")
     scan("FT-BBB222", oid=10)
     check("for an order nobody scanned → 404", say(999, True).status_code == 404)
@@ -290,6 +296,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
           and db.rewards_earned.find_one({"customer_id": "c2"})["status"] == "redeemed")
     rr = db.rewards_redeemed.find_one({"customer_id": "c2"})
     check(f"…written in the history with its value ({rr and rr.get('reward_value_eur')})", rr and rr["reward_value_eur"] == 10.0 and rr["reward_name"] == "Burger fidélité")
+    check("…at once: with the visit counted, the next order sees no reward", scan("FT-BBB222", oid=13).json()["reward"]["state"] == "none")
     ring(10, price=1500, customer={"id": Z2, "remote_id": "FT-BBB222"})
     check("the same order twice → one visit, one reward", db.customers.find_one({"id": "c2"})["visits"] == 7 and db.rewards_redeemed.count_documents({"customer_id": "c2"}) == 1)
     r = scan("FT-BBB222", oid=10)
@@ -310,6 +317,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     ring(21, price=1500, customer=None)
     check("kept, then taken after all → handed over once", db.rewards_redeemed.count_documents({"customer_id": "c3"}) == 1)
 
+    closed()
     print("\nThe wrong card first")
     scan("FT-DDD444", oid=30); say(30, True)
     r = scan("FT-AAA111", oid=30)
@@ -328,15 +336,17 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     ring(31, price=900, customer={"id": 4444, "remote_id": "FT-DDD444"})
     check("the customer Zelty says at the end wins over an older scan", db.pos_tickets.find_one({"ticket_id": "31"})["customer_id"] == "c4")
 
+    closed()
     print("\nOrders that do not end well")
     n4 = db.customers.find_one({"id": "c4"})["visits"]
     scan("FT-DDD444", oid=40); say(40, True)
     ring(40, price=2500, customer=None, status=192)
     check("cancelled → the reward is free at once, for another order",
           not (db.customers.find_one({"id": "c4"}).get("reward_hold") or {}).get("id") and scan("FT-DDD444", oid=400).json()["reward"]["state"] == "ready")
-    scan("FT-DDD444", oid=401); say(401, True)
+    closed(); scan("FT-DDD444", oid=401); say(401, True)
     check("cancelled → no visit, the reward stays", db.customers.find_one({"id": "c4"})["visits"] == n4 and db.rewards_earned.find_one({"customer_id": "c4"})["status"] == "pending")
     db.customers.update_one({"id": "c4"}, {"$set": {"reward_hold.until": now - dt.timedelta(minutes=1)}})
+    closed()
     check("never finished → the reservation ends alone", scan("FT-DDD444", oid=41).json()["reward"]["state"] == "ready")
     scan("FT-DDD444", oid=42); say(42, True)
     db.rewards_earned.update_many({"customer_id": "c4"}, {"$set": {"status": "redeemed"}})     # taken at the counter meanwhile
@@ -392,7 +402,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     print("\nOne card on everybody's orders (pentest 3)")
     card("p5", "t1", "FT-F50005", "Cheat", visits=1)
     got = [scan("FT-F50005", oid=900 + i).status_code for i in range(8)]
-    check(f"at most 5 orders open at once ({got})", got == [200] * 5 + [409] * 3)
+    check(f"at most 2 orders open at once ({got})", got == [200] * 2 + [409] * 6)
     r = scan("FT-F50005", oid=950)
     check(f"…said plainly ({code_of(r)})", code_of(r) == "too_many_open")
     check("…an order it is already on is read again", scan("FT-F50005", oid=900).status_code == 200)
@@ -405,18 +415,18 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check("forgotten orders stop counting", scan("FT-F50005", oid=955).status_code == 200)
 
     card("p6", "t1", "FT-F60006", "Daily", visits=0)
-    for i in range(10):
+    for i in range(5):
         ring(1000 + i, price=1000, customer={"id": 66, "remote_id": "FT-F60006"})
     seen = [(t["status"], t.get("reason")) for t in db.pos_tickets.find({"customer_id": "p6"})]
-    check(f"10 visits in a day are counted ({db.customers.find_one({'id': 'p6'})['visits']} {seen})", db.customers.find_one({"id": "p6"})["visits"] == 10)
-    r = scan("FT-F60006", oid=1010)
-    check(f"the 11th is refused on the page ({code_of(r)})", r.status_code == 409 and code_of(r) == "too_many_today")
-    ring(1010, price=1000, customer={"id": 66, "remote_id": "FT-F60006"})
-    t = db.pos_tickets.find_one({"ticket_id": "1010"})
+    check(f"5 visits in a day are counted ({db.customers.find_one({'id': 'p6'})['visits']} {seen})", db.customers.find_one({"id": "p6"})["visits"] == 5)
+    r = scan("FT-F60006", oid=1005)
+    check(f"the 6th is refused on the page ({code_of(r)})", r.status_code == 409 and code_of(r) == "too_many_today")
+    ring(1005, price=1000, customer={"id": 66, "remote_id": "FT-F60006"})
+    t = db.pos_tickets.find_one({"ticket_id": "1005"})
     check(f"…and at the order's end, when the till's own list was used ({t['status']}/{t.get('reason')})", t["status"] == "not_applied" and t.get("reason") == "too_many_today"
-          and db.customers.find_one({"id": "p6"})["visits"] == 10)
+          and db.customers.find_one({"id": "p6"})["visits"] == 5)
     db.pos_tickets.update_many({"customer_id": "p6", "status": "matched"}, {"$set": {"at": now - dt.timedelta(days=1)}})
-    check("the next day it is counted again", scan("FT-F60006", oid=1011).status_code == 200)
+    check("the next day it is counted again", scan("FT-F60006", oid=1006).status_code == 200)
 
     print("\nA points card")
     db.card_templates.update_one({"tenant_id": "t3"}, {"$set": {"programme": "points_euro", "reward_points": 100,
@@ -429,6 +439,7 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     r = scan("FT-EEE999", oid=60, till=TILL3, rid=120)
     check(f"120 points, a 100-point reward → ready ({r.json().get('reward')})", r.status_code == 200 and r.json()["reward"]["state"] == "ready" and r.json()["reward"]["cents"] == 300)
 
+    closed()
     print("\nUnplugged")
     r = http("DELETE", U + "/tills/" + rows[0]["id"], bearer=OWN3)
     check(f"another business cannot remove the iPad ({r.status_code})", r.status_code == 404)

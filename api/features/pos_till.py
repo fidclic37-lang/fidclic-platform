@@ -25,7 +25,7 @@ AGAINST CHEATING (pentest 2026-12-10)
     The discount given is the reward used: it is taken from the client it came
     from, even when the till names somebody else at the end. Another card on
     that order first takes the discount off (reward_on_order).
-    One card on everybody's orders: 5 open orders at once, 10 visits a day.
+    One card on everybody's orders: 2 open orders at once, 5 visits a day (user, 2026-12-10).
 
 An iPad's token reads a card of its own shop and says what became of the
 reward. It opens nothing else. The amount is always FidClic's, never the
@@ -53,8 +53,8 @@ _db = None
 CODE_SIGNS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"     # no O/0, no I/1/L
 CODE_TTL = timedelta(minutes=10)
 HOLD = timedelta(hours=6)                         # a long meal: the reward stays with its order until it ends
-OPEN_MAX = 5                                      # one card: orders open at once on the caisse
-PER_DAY_MAX = 10                                  # one card: visits counted by the caisse in a day
+OPEN_MAX = 2                                      # one card: orders open at once on the caisse
+PER_DAY_MAX = 5                                  # one card: visits counted by the caisse in a day
 WRONG_PER_15MIN = 10
 MAX_TILLS = 50
 ORDER_KEEP_S = 4 * 86400
@@ -289,7 +289,7 @@ def _open_orders(conn: Dict[str, Any], customer_id: str) -> int:
 
 def too_many_today(tid: str, customer_id: str) -> bool:
     """One card on everybody's orders. No gap is asked between two visits (several a day are
-    real), only a number nobody reaches honestly."""
+    real), only a limit on their number (user, 2026-12-10)."""
     start = datetime.now(P.PARIS).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
     return _db.pos_tickets.count_documents({"tenant_id": tid, "customer_id": customer_id, "at": {"$gte": start},
                                             "kind": "sale", "status": "matched"}) >= PER_DAY_MAX

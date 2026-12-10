@@ -152,7 +152,20 @@ test('the owner: Zelty connected, the reward set, a code for the iPad; the iPad 
   await expect(page.getByTestId('tills-zelty')).toContainText('Caisse Zelty');
 });
 
+// the order's end, signed as Zelty signs it: 255 paid, 192 cancelled
+const endOrder = (request, id, status, customer = null) => {
+  const at = new Date().toISOString();
+  const ev = JSON.stringify({ event_id: `ev-${id}-${status}`, event_name: 'order.ended', created_at: at, version: 'v2', brand_id: 34,
+    restaurant_id: RID, data: { id, id_restaurant: RID, status, price: 2500, created_at: at, contents: [], customer } });
+  const sig = crypto.createHmac('sha256', zelty.secret).update(ev).digest('hex');
+  return request.post('/api/pos/zelty/webhook', { data: ev, headers: { 'content-type': 'application/json', 'x-zelty-hmac-sha256': sig } });
+};
+// one card, 2 orders open at most: each test's order is cancelled behind it
+const opened = [];
+test.afterEach(async ({ request }) => { for (const id of opened.splice(0)) await endOrder(request, id, 192); });
+
 const openTill = async (page, order, setup) => {
+  opened.push(order.id);
   await page.setViewportSize({ width: 1180, height: 820 });
   await page.addInitScript(tillScript, [RID, order]);
   if (setup) await page.addInitScript(setup);
@@ -183,10 +196,7 @@ test('the hand scanner → the client on the order, the visit at its end', async
   await page.getByRole('button', { name: 'Terminer' }).click();
   expect(await page.evaluate(() => window.tillClosed)).toBe(true);
 
-  const ev = JSON.stringify({ event_id: 'ev-910001', event_name: 'order.ended', created_at: new Date().toISOString(), version: 'v2', brand_id: 34,
-    restaurant_id: RID, data: { id: 910001, id_restaurant: RID, status: 255, price: 2500, created_at: new Date().toISOString(), contents: [], customer: { id: zid, remote_id: card } } });
-  const sig = crypto.createHmac('sha256', zelty.secret).update(ev).digest('hex');
-  expect((await request.post('/api/pos/zelty/webhook', { data: ev, headers: { 'content-type': 'application/json', 'x-zelty-hmac-sha256': sig } })).status()).toBe(200);
+  expect((await endOrder(request, 910001, 255, { id: zid, remote_id: card })).status()).toBe(200);
   const st = await (await request.get('/api/owner/pos', { headers: H })).json();
   expect(st.connections.find((c) => c.id === connId).today.matched).toBeGreaterThanOrEqual(1);
 });
