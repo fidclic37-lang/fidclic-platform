@@ -371,21 +371,6 @@ SEGMENTS = {
 }
 
 
-def _days_to_birthday(bday: str, today: date) -> Optional[int]:
-    m = re.fullmatch(r"(\d{2})-(\d{2})", (bday or "")[-5:])
-    if not m:
-        return None
-    mo, d = int(m.group(1)), int(m.group(2))
-    for y in (today.year, today.year + 1):
-        try:
-            nxt = date(y, mo, d)
-        except ValueError:                   # 29 February
-            nxt = date(y, 3, 1)
-        if nxt >= today:
-            return (nxt - today).days
-    return None
-
-
 def t_clients_segment(c: Ctx, args: Dict[str, Any]):
     from features import clients_page as CP
     from features import customer_rules as R
@@ -401,7 +386,7 @@ def t_clients_segment(c: Ctx, args: Dict[str, Any]):
         raise ToolError("« jours » entre 0 et 3650.")
     rules = R.load(c.tid)
     people = _people(c.scope)
-    today = c.now.astimezone(PARIS).date()
+    days: Dict[str, Any] = {}                    # the birthdays: first day, last day, each name's own
     if key == "inactifs":
         if jours is None:
             hit = [p for p in people if CP.is_inactive(p, c.now, rules)]
@@ -416,15 +401,24 @@ def t_clients_segment(c: Ctx, args: Dict[str, Any]):
     elif key == "une_visite":
         hit = [p for p in people if CP.is_one_timer(p, c.now)]
     elif key == "anniversaires":
-        within = 7 if jours is None else jours
-        hit = [p for p in people if (n := _days_to_birthday(str(p.get("birthday") or ""), today)) is not None and n <= within]
-        hit.sort(key=lambda p: _days_to_birthday(str(p.get("birthday") or ""), today))
+        # N days, today included: the same clients as the cards, the campaign
+        # and the Clients page the link opens (user, 2026-12-10: 25 here, 21 there)
+        from services import customer_fields as CF
+        within = max(1, 7 if jours is None else jours)
+        window = CF.next_birthdays(c.now, within)
+        hit = sorted((p for p in people if CF.birthday_of(p) in window), key=lambda p: window[CF.birthday_of(p)])
+        today = c.now.astimezone(PARIS).date()
+        days = {"du": today.isoformat(), "au": (today + timedelta(days=within - 1)).isoformat(),
+                "dates_des_exemples": ["/".join(reversed(CF.birthday_of(p).split("-"))) for p in hit[:LIST_MAX]]}
     else:
         hit = sorted(people, key=lambda p: -_money(p.get("total_amount_paid")))[:LIST_MAX]
     label, seg = SEGMENTS[key]
-    return ({"segment": label, **({"jours": jours} if jours is not None else {}), "nombre": len(hit),
+    to = f"/dashboard/customers?segment={seg}" if seg else "/dashboard/customers"
+    if days:
+        to += f"&birthday_from={days['du']}&birthday_to={days['au']}"
+    return ({"segment": label, **({"jours": jours} if jours is not None else {}), **days, "nombre": len(hit),
              "exemples": [p.get("name") or "" for p in hit[:LIST_MAX]]},
-            {"label": f"Clients ({label.lower()})", "to": f"/dashboard/customers?segment={seg}" if seg else "/dashboard/customers"})
+            {"label": f"Clients ({label.lower()})", "to": to})
 
 
 def _has_period(args: Dict[str, Any]) -> bool:
@@ -726,7 +720,7 @@ TOOLS: Dict[str, Tool] = {
                          "la fiche d'un client (args : « id », trouvé avec clients_chercher) : visites et achats, carte, récompenses, campagnes reçues, parrainage, anniversaire"),
     "clients_segment": Tool(t_clients_segment, ("customers", "segmentation"), "Clients",
                             "compter et nommer un groupe de clients ; args : « segment » parmi " + ", ".join(SEGMENTS)
-                            + " ; « jours » (inactifs depuis N jours, anniversaires dans N jours, nouveaux depuis N jours)"),
+                            + " ; « jours » (inactifs depuis N jours, anniversaires des N prochains jours, aujourd'hui compris : 1 = aujourd'hui, 2 = jusqu'à demain, 7 = la semaine, nouveaux depuis N jours)"),
     "clients_top": Tool(t_clients_top, ("customers",), "Clients",
                         "les meilleurs clients, CLASSÉS (rang 1, 2, 3…) — à utiliser pour « mes meilleurs clients », « top 5 » ; "
                         "args : « critere » parmi " + ", ".join(TOP_CRITERIA) + " (visites par défaut), « nombre » (5 par défaut, "

@@ -253,9 +253,16 @@ function birthdayLabel(mmdd) {
 
 const AGE_BANDS = [{ key: '', label: 'Tous les âges' }, { key: '18_24', label: '18 – 24 ans' },
   { key: '25_34', label: '25 – 34 ans' }, { key: '35_49', label: '35 – 49 ans' }, { key: '50p', label: '50 ans et plus' }];
-const DATES_EMPTY = { joined_from: '', joined_to: '', last_from: '', last_to: '', sales_from: '', sales_to: '' };
+const DATES_EMPTY = { joined_from: '', joined_to: '', last_from: '', last_to: '', sales_from: '', sales_to: '',
+  birthday_from: '', birthday_to: '' };
 const today = () => new Date().toLocaleDateString('sv-SE');          // YYYY-MM-DD, heure locale
 const dayBefore = (n) => new Date(Date.now() - n * 86400000).toLocaleDateString('sv-SE');
+const dayAfter = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString('sv-SE'); };
+// « Anniversaires » : the dates of the main filters choose the birthdays, and
+// without a date it is the month's (user, 2026-12-10)
+const hasBirthday = (k) => String(k || '').split(',').includes('birthday');
+const dayIn = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : '');
+const birthdaysIn = (params) => ({ birthday_from: dayIn(params.get('birthday_from')), birthday_to: dayIn(params.get('birthday_to')) });
 const TIER_OPTIONS = [{ key: '', label: 'Tous' }, { key: 'bronze', label: 'Bronze' }, { key: 'silver', label: 'Argent' },
   { key: 'gold', label: 'Or' }, { key: 'vip', label: 'VIP' }];
 
@@ -366,20 +373,28 @@ export default function ClientsPage() {
   // establishment's, whatever the menu shows, until the filter is removed.
   const [store, setStore] = useState(() => urlParams.get('store') || '');
   const { branches } = useBranch();
-  const showBirthday = segment === 'birthday';
+  const showBirthday = hasBirthday(segment);
   const setSegment = (k) => {
     setSegmentState(k);
     // « Anniversaires du mois » runs in birthday order, 1 → 31 (user, 2026-11-09)
-    if (k === 'birthday') setSort('birthday');
+    if (hasBirthday(k)) setSort('birthday');
     else setSort((cur) => (cur === 'birthday' ? 'recent' : cur));
+    // The same two dates, read as birthdays; leaving the segment leaves them.
+    if (hasBirthday(k) !== showBirthday) {
+      setDatesState((d) => (showBirthday ? { ...d, birthday_from: '', birthday_to: '' }
+        : { ...d, birthday_from: d.sales_from, birthday_to: d.sales_to, sales_from: '', sales_to: '' }));
+    }
     setStore('');
-    if (urlParams.get('segment') || urlParams.get('store')) {
-      setUrlParams((p) => { p.delete('segment'); p.delete('store'); return p; }, { replace: true });
+    if (['segment', 'store', 'birthday_from', 'birthday_to'].some((x) => urlParams.get(x))) {
+      setUrlParams((p) => { ['segment', 'store', 'birthday_from', 'birthday_to'].forEach((x) => p.delete(x)); return p; }, { replace: true });
     }
   };
   useEffect(() => {
     const k = urlParams.get('segment');
-    if (k && k !== segment) { setSegmentState(k); setPage(1); if (k === 'birthday') setSort('birthday'); }
+    if (k && k !== segment) { setSegmentState(k); setPage(1); if (hasBirthday(k)) setSort('birthday'); }
+    // FidClic IA's « anniversaires à venir » names its days
+    const b = birthdaysIn(urlParams);
+    if (hasBirthday(k) && (b.birthday_from || b.birthday_to)) { setDatesState((d) => ({ ...d, ...b })); setPage(1); }
     if (k) setStore(urlParams.get('store') || '');
     // Opened from an alert: straight to its clients.
     if (k && (ALERT_SEGMENTS[k] || k.startsWith('client:') || k.startsWith('place:'))) {
@@ -414,7 +429,7 @@ export default function ClientsPage() {
   // Opened from a link that filters the list (?card=, ?source=): the page
   // goes down to the list once it is loaded — the filter was set on the
   // first render, so the « changed » path below never scrolled (2026-10-10).
-  const scrollToList = useRef(!!(urlParams.get('card') || urlParams.get('source')));
+  const scrollToList = useRef(!!(urlParams.get('card') || urlParams.get('source') || urlParams.get('birthday_from')));
   useEffect(() => {
     const k = urlParams.get('card');
     if (CARD_KEYS.includes(k) && k !== card) {
@@ -442,15 +457,22 @@ export default function ClientsPage() {
   // ?sort=spend / ?sort=visits: the LTV and « Visites par client » figures of
   // Analyses open the list ordered by what they measure.
   const [sort, setSort] = useState(() => (['spend', 'visits'].includes(urlParams.get('sort')) ? urlParams.get('sort')
-    : urlParams.get('segment') === 'birthday' ? 'birthday' : 'recent'));
+    : hasBirthday(urlParams.get('segment')) ? 'birthday' : 'recent'));
   const [page, setPage] = useState(1);
   const [perPage, setPerPage] = useState(() => prefPerPage());
   const [more, setMore] = useState(false);
   const [extra, setExtraState] = useState(EXTRA_EMPTY);
   // les dates : inscription, dernière visite, et « Ventes du … au … » qui fait
   // parler le tableau de CES jours-là (user, 2026-10-20)
-  const [dates, setDatesState] = useState(DATES_EMPTY);
+  const [dates, setDatesState] = useState(() => ({ ...DATES_EMPTY, ...(hasBirthday(urlParams.get('segment')) ? birthdaysIn(urlParams) : {}) }));
   const setDates = (patch) => { setDatesState((d) => ({ ...d, ...patch })); setPage(1); };
+  // theirs win over the link's, which leaves the address
+  const setBirthdays = (a, b) => {
+    setDates({ birthday_from: a, birthday_to: b });
+    if (urlParams.get('birthday_from') || urlParams.get('birthday_to')) {
+      setUrlParams((p) => { p.set('segment', segment); p.delete('birthday_from'); p.delete('birthday_to'); return p; }, { replace: true });
+    }
+  };
   const dateParams = useMemo(
     () => Object.fromEntries(Object.entries(dates).filter(([, v]) => v)), [dates]);
   const setExtra = (k, v) => { setExtraState((x) => ({ ...x, [k]: v })); setPage(1); };
@@ -578,9 +600,9 @@ export default function ClientsPage() {
       return;
     }
     try {
-      const { data } = await ownerAPI.clientIds({ segment, status, spend, joined, search, source, ...(card ? { card } : {}), ...extraParams, ...(store ? { store } : {}) });
+      const { data } = await ownerAPI.clientIds({ segment, status, spend, joined, search, source, ...(card ? { card } : {}), ...extraParams, ...dateParams, ...(store ? { store } : {}) });
       if (!data.ids?.length) { setError('Aucun client ne correspond à ce filtre.'); return; }
-      setCompose({ ids: data.ids, label: activeSegment?.label || 'ce filtre' });
+      setCompose({ ids: data.ids, label: segmentLabel || 'ce filtre' });
     } catch (e) { setError(e?.response?.data?.detail || 'Impossible de constituer la liste.'); }
   };
 
@@ -635,6 +657,12 @@ export default function ClientsPage() {
       : segment.startsWith('place:') ? { key: segment, label: `Zone : ${segment.slice(6)}` }
         : null;
   const activeSegment = segments.find((s) => s.key === segment) || homeSegment || alertSegment;
+  const bFrom = dates.birthday_from || dates.birthday_to;
+  const bTo = dates.birthday_to || dates.birthday_from;
+  const [bFirst, bLast] = bFrom > bTo ? [bTo, bFrom] : [bFrom, bTo];
+  const segmentLabel = activeSegment?.key === 'birthday' && bFrom
+    ? (bFirst === bLast ? `Anniversaires du ${frDay(bFirst)}` : `Anniversaires du ${frDay(bFirst)} au ${frDay(bLast)}`)
+    : activeSegment?.label;
   const storeName = store ? ((branches || []).find((b) => b.id === store)?.name || 'un établissement') : '';
 
   const exportCsv = async () => {
@@ -743,10 +771,14 @@ export default function ClientsPage() {
           {segments.map((s) => {
             const Icon = SEGMENT_ICONS[s.icon] || Users;
             const t = TONES[s.tone] || TONES.blue;
-            const on = segment === s.key;
+            const on = segment === s.key && !(s.key === 'birthday' && bFrom);      // « du mois », not the chosen days
             return (
               <button key={s.key} type="button"
-                      onClick={needCrm(() => { setSegment(s.key); clearSearch(); setPicked([]); })}
+                      onClick={needCrm(() => {
+                        setSegment(s.key); clearSearch(); setPicked([]);
+                        // the chip says « du mois »
+                        if (s.key === 'birthday') setDates({ birthday_from: '', birthday_to: '', sales_from: '', sales_to: '' });
+                      })}
                       className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition ${
                         on ? 'border-[#2F6BFF] bg-[#F5F8FF]' : 'border-[#E6EEFB] bg-white hover:border-[#C7DBFF]'}`}>
                 <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
@@ -843,29 +875,46 @@ export default function ClientsPage() {
             ce que disent les colonnes, et deux dates ne tiennent pas dans une
             case de la grille (relu à l'écran, 2026-10-20). */}
         <div className="mb-3 flex flex-wrap items-end gap-3 rounded-xl border border-[#E6EEFB] bg-[#F8FAFF] px-3.5 py-3">
-          <DateRange label="Ventes du … au …" from={dates.sales_from} to={dates.sales_to}
-                     onChange={needCrm((a, b) => setDates({ sales_from: a, sales_to: b }))} />
+          {showBirthday ? (
+            <DateRange label="Anniversaires du … au …" from={dates.birthday_from} to={dates.birthday_to}
+                       onChange={needCrm(setBirthdays)} />
+          ) : (
+            <DateRange label="Ventes du … au …" from={dates.sales_from} to={dates.sales_to}
+                       onChange={needCrm((a, b) => setDates({ sales_from: a, sales_to: b }))} />
+          )}
           <div className="flex flex-wrap items-center gap-1.5">
-            {[['Aujourd\'hui', today(), today()], ['Hier', dayBefore(1), dayBefore(1)],
-              ['7 derniers jours', dayBefore(6), today()], ['30 derniers jours', dayBefore(29), today()]].map(([lab, a, b]) => (
-                <button key={lab} type="button" onClick={needCrm(() => setDates({ sales_from: a, sales_to: b }))}
+            {(showBirthday
+              ? [['Aujourd\'hui', today(), today()], ['7 prochains jours', today(), dayAfter(6)],
+                ['30 prochains jours', today(), dayAfter(29)], ['Ce mois-ci', '', '']]
+              : [['Aujourd\'hui', today(), today()], ['Hier', dayBefore(1), dayBefore(1)],
+                ['7 derniers jours', dayBefore(6), today()], ['30 derniers jours', dayBefore(29), today()]]).map(([lab, a, b]) => {
+              const on = showBirthday ? dates.birthday_from === a && dates.birthday_to === b
+                : dates.sales_from === a && dates.sales_to === b;
+              return (
+                <button key={lab} type="button"
+                        onClick={needCrm(() => (showBirthday ? setBirthdays(a, b) : setDates({ sales_from: a, sales_to: b })))}
                         className={`rounded-lg border px-2.5 py-1.5 text-[12px] font-semibold transition ${
-                          dates.sales_from === a && dates.sales_to === b
-                            ? 'border-[#2F6BFF] bg-[#2F6BFF] text-white'
+                          on ? 'border-[#2F6BFF] bg-[#2F6BFF] text-white'
                             : 'border-[#E6EEFB] bg-white text-[#475569] hover:border-[#2F6BFF] hover:text-[#2F6BFF]'}`}>
                   {lab}
                 </button>
-            ))}
+              );
+            })}
           </div>
           <p className="min-w-0 flex-1 text-[11.5px] leading-snug text-[#64748B]">
-            Le tableau montre alors <strong>ces jours-là</strong> : ce que chaque client a dépensé
-            et ses visites sur la période, pas le total de toujours.
+            {showBirthday ? (
+              <>Les clients dont <strong>l&apos;anniversaire tombe ces jours-là</strong>. Sans date : ceux du mois.</>
+            ) : (
+              <>Le tableau montre alors <strong>ces jours-là</strong> : ce que chaque client a dépensé
+                et ses visites sur la période, pas le total de toujours. Pour les anniversaires de ces jours,
+                choisissez le segment « Anniversaires ».</>
+            )}
           </p>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-[1fr_1fr_1fr_1fr_1fr_1fr_auto] lg:items-end">
           <MultiPick label="Segment" value={segment === 'all' ? '' : segment}
                      onChange={needCrm((v) => { setSegment(v || 'all'); setPage(1); })}
-                     options={segments.map((s) => ({ key: s.key, label: s.key === 'all' ? 'Tous' : s.label }))} />
+                     options={segments.map((s) => ({ key: s.key, label: s.key === 'all' ? 'Tous' : s.key === 'birthday' ? 'Anniversaires' : s.label }))} />
           <MultiPick label="Statut" value={status}
                      onChange={(v) => { setStatus(v); setPage(1); }}
                      options={(meta?.statuses || []).map((s) => ({ key: s.key, label: s.label }))} />
@@ -973,7 +1022,7 @@ export default function ClientsPage() {
             )}
             {activeSegment && segment !== 'all' && (
               <span className="ml-2 inline-flex items-center gap-1.5 rounded-lg bg-[#EAF1FF] px-2 py-0.5 align-middle text-[12.5px] font-semibold text-[#2F6BFF]">
-                {activeSegment.label}{storeName ? ` · ${storeName}` : ''}
+                {segmentLabel}{storeName ? ` · ${storeName}` : ''}
                 <button type="button" aria-label="Retirer ce filtre" onClick={() => { setSegment('all'); setPage(1); }} className="text-[#2F6BFF] hover:text-[#0B1C3F]">×</button>
               </span>
             )}
@@ -994,7 +1043,7 @@ export default function ClientsPage() {
               <select aria-label="Trier par" value={sort} onChange={(e) => { setSort(e.target.value); setPage(1); }}
                       className="appearance-none rounded-xl border border-[#E6EEFB] bg-white py-2 pl-3 pr-8 text-[12.5px] font-medium text-[#334155] outline-none focus:border-[#2F6BFF]">
                 {(meta?.sorts || []).filter((s) => s.key !== 'birthday' || showBirthday)   /* only with the chip (2026-11-10) */
-                  .map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+                  .map((s) => <option key={s.key} value={s.key}>{s.key === 'birthday' && bFrom ? "Date d'anniversaire" : s.label}</option>)}
               </select>
               <ChevronDown size={14} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
             </div>

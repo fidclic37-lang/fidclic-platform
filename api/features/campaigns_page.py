@@ -126,9 +126,10 @@ SEGMENT_LABELS = {s["key"]: s["label"] for s in SEGMENTS}
 
 
 def _birthday_window(at: datetime) -> List[str]:
-    """The MM-DD strings covered by "cette semaine", today (Paris) included."""
-    from features import automations as AU
-    return [AU.paris_mmdd(at, i) for i in range(BIRTHDAY_DAYS)]
+    """The MM-DD strings covered by "cette semaine", today (Paris) included —
+    the same days as FidClic IA's « Anniversaires »."""
+    from services import customer_fields as CF
+    return list(CF.next_birthdays(at, BIRTHDAY_DAYS))
 
 
 def audience(tid: str, segment: str, at: Optional[datetime] = None,
@@ -141,12 +142,13 @@ def audience(tid: str, segment: str, at: Optional[datetime] = None,
         raise HTTPException(status_code=400, detail=f"Segment inconnu : {segment}")
 
     q: Dict[str, Any] = {"tenant_id": tid, "deleted_at": None}      # a deleted client gets nothing
-    if segment == "birthday":
-        q["birthday"] = {"$in": _birthday_window(at)}
-
     if mine is not None:
         q["id"] = {"$in": list(mine)}
     people = list(_db.customers.find(q, {"_id": 0}))
+    if segment == "birthday":
+        from services import customer_fields as CF
+        window = set(_birthday_window(at))
+        people = [c for c in people if CF.birthday_of(c) in window]
     # « Fidèles » and « Inactifs » are the Clients page's own — the shop's
     # Règles clients — so a campaign reaches exactly the people that page
     # lists under the same name (user, 2026-10-02).
