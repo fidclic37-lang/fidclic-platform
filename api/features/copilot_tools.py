@@ -568,6 +568,9 @@ def t_campagnes(c: Ctx, args: Dict[str, Any]):
                 item["groupe_temoin"] = "estimé d'après leurs habitudes (pas de groupe témoin)"
                 item["gain_estime_eur"] = _money(b.get("extra_revenue"))
                 item["clients_en_plus_estimes"] = b.get("extra_clients")
+                if b.get("steady"):
+                    of = "ses autres envois" if b["steady"]["source"] == "shop" else "son secteur"
+                    item["estimation"] = f"rapprochée de la moyenne de {of} (chiffre brut : {b['raw']['extra_clients']} clients)"
             else:
                 item["groupe_temoin"] = "mesuré avec le groupe témoin"
                 item["gain_mesure_eur"] = _money(b.get("extra_revenue"))

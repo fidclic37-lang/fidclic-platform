@@ -68,3 +68,74 @@ test('a small send: « Résultat de la campagne », from habits, no témoin', as
   await expect(panel).not.toContainText('Pas mesuré');
   expect(errors).toEqual([]);
 });
+
+// PR C (user, 2026-12-10): on a small send two or three clients change
+// everything, so its number is pulled toward the average of the shop's other
+// sends — said under it, the real one in « Comment c'est calculé ? ». The
+// result of a real small send of the demo is replaced by a finished one.
+test('a small send: its odd number pulled toward the average, the real one kept', async ({ page, request }) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const login = await (await request.post('/api/auth/login', { data: OWNER })).json();
+  const H = { Authorization: `Bearer ${login.access_token}` };
+  const br = await (await request.get('/api/owner/branches', { headers: H })).json();
+  const store = ((br && br.branches) || br || []).find((b) => b.status !== 'closed')?.id || '';
+  const SH = { ...H, ...(store ? { 'X-FidClic-Store': store } : {}) };
+  const rows = (await (await request.get('/api/owner/clients/list?per_page=3', { headers: SH })).json()).rows || [];
+  const title = `Petit rapproché ${Date.now() % 100000}`;
+  const sent = await request.post('/api/owner/campaigns/compose', { headers: SH,
+    data: { title, message: 'Bonjour !', customer_ids: rows.slice(0, 2).map((r) => r.id) } });
+  expect(sent.ok(), await sent.text()).toBeTruthy();
+
+  const done = { method: 'attendus', why: 'small', share: 15, no_duration_days: 21, pending: 0, enough: false,
+    counts: { sent: 10, temoin: 0 }, sent: { n: 10, came: 5, rate: 50, revenue: 100, per_client: 10 },
+    temoin: { n: 0, came: 0, rate: null, revenue: 0, per_client: null }, expected_clients: 1 };
+  const pulled = { ...done, extra_clients: 1, extra_revenue: 23.3, points: 11.7, headline: 'clients',
+    raw: { extra_clients: 4, extra_revenue: 80, points: 40 }, steady: { source: 'shop', points: 6 } };
+  const sector = { ...pulled, steady: { source: 'sector', points: null } };
+  const alone = { ...done, extra_clients: 4, extra_revenue: 80, points: 40, headline: 'clients' };
+  const same = { ...pulled, extra_clients: 4, extra_revenue: 78 };
+  let shown = pulled;
+  await page.route('**/api/owner/campaigns/*/detail*', async (route) => {
+    const r = await route.fetch();
+    const body = await r.json();
+    if (body.stats) body.stats.temoin = shown;
+    await route.fulfill({ response: r, json: body });
+  });
+  await page.goto('/login');
+  await page.evaluate(([tok, s]) => {
+    localStorage.setItem('fidelitour_access_token', tok);
+    if (s) localStorage.setItem('ft_selected_branch_v1', s);
+    try { sessionStorage.removeItem('ft_pick_store'); } catch (_e) { /* ignore */ }
+  }, [login.access_token, store]);
+  const open = async (t) => {
+    shown = t;
+    await page.goto('/dashboard/campaigns');
+    await page.getByText(title).first().click();
+    const res = page.getByRole('dialog', { name: `Campagne ${title}` }).getByTestId('temoin-result');
+    await expect(res.getByTestId('uplift')).toBeVisible({ timeout: 15_000 });
+    await res.getByRole('button', { name: /Comment c'est calculé/ }).click();
+    return res;
+  };
+
+  let res = await open(pulled);
+  await expect(res.getByTestId('uplift')).toHaveText('≈ +1 client revenu grâce à FidClic');
+  await expect(res.getByTestId('temoin-steady')).toHaveText('Chiffre rapproché de la moyenne de vos autres envois.');
+  await expect(res.getByTestId('temoin-how')).toContainText('5 clients revenus sur 10, leurs habitudes en annonçaient 1 : 4 clients de plus');
+  await expect(res.getByTestId('temoin-steady-how')).toContainText('de vos autres envois (6 clients de plus sur 100)');
+  await expect(res.getByTestId('temoin-steady-how')).toContainText('≈ 1 client');
+  await page.screenshot({ path: 'test-results/campaign-steady.png' });
+
+  res = await open(sector);
+  await expect(res.getByTestId('temoin-steady')).toHaveText('Chiffre rapproché de la moyenne des commerces de votre secteur.');
+  await expect(res.getByTestId('temoin-steady-how')).not.toContainText('sur 100');
+
+  res = await open(alone);                                          // no average: nothing said
+  await expect(res.getByTestId('uplift')).toHaveText('≈ +4 clients revenus grâce à FidClic');
+  await expect(res.getByTestId('temoin-steady')).toHaveCount(0);
+
+  res = await open(same);                                           // pulled, but the number shown is the same
+  await expect(res.getByTestId('temoin-steady')).toHaveCount(0);
+  await expect(res.getByTestId('temoin-steady-how')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

@@ -12896,6 +12896,11 @@ def tick_pass(now: Optional[datetime] = None) -> Dict[str, Any]:
         out["holiday_network"] = _HL.learn_due(now)
     except Exception as e:
         out["failures"].append({"step": "holiday_network", "error": str(e)[:120]})
+    try:                         # « ≈ » of a small send: its sector's average, relearned once a day
+        from features import temoin as _TEM
+        out["send_lift"] = _TEM.learn_due(now)
+    except Exception as e:
+        out["failures"].append({"step": "send_lift", "error": str(e)[:120]})
     try:                         # the Copilote's memory: new messages read once for facts, older ones summed up
         from features import copilot_memory as _CM
         out["copilot_memory"] = _CM.learn_due(now)

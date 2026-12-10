@@ -53,6 +53,7 @@ test('an idea is followed from the page to the send, and counted for the super a
     && r.ok() && ((await r.json()).count || 0) > 0, { timeout: 20_000 });
   await dialog.getByRole('button', { name: /Tous les clients/ }).click();
   await counted;
+  await expect(dialog).toContainText(/[1-9]\d*\s*clients sélectionnés/);   // on screen too: « Suivant » before it says « Calcul en cours… »
   await dialog.getByRole('button', { name: /^Suivant/ }).click();
   await dialog.getByRole('button', { name: /Envoi immédiat/ }).click();
   const until = page.getByLabel("Sur la carte jusqu'au");

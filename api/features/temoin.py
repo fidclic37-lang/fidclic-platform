@@ -45,6 +45,14 @@ they cancel out.
                  habit's chance is shared out the same way. A client also in a
                  témoin send: that send keeps the visit (its figure never
                  moves). One campaign's own page keeps its own window.
+    Steady       (PR C, user 2026-12-10) a send with no témoin is often tiny:
+                 two or three clients change everything. Its own result is
+                 mixed with the average of the shop's other sends — weighed as
+                 STEADY_CLIENTS clients — else its sector's (3 shops at
+                 least, anonymous), else left alone. The real number stays in
+                 `raw` (« Comment c'est calculé ? »). Only sends from
+                 measure_window.steady_since, the average kept once the
+                 campaign is over; never a témoin's figure nor the total.
     Headline     under HEADLINE_EUROS (100 €) the clients come first, the €
                  stays behind « Comment c'est calculé ? » (user, 2026-12-09).
     Owner        ON by default, switchable in Paramètres (« pas mesuré » then);
@@ -61,8 +69,10 @@ from __future__ import annotations
 
 import hashlib
 import random
+import time
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
+from statistics import median
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from fastapi import APIRouter, Depends
@@ -81,6 +91,13 @@ HEADLINE_EUROS = 100             # user, 2026-12-09: under 100 €, the clients 
 AUTOMATION_SCENARIOS = {"inactive", "geo"}          # the relance automations
 SINGLE_TEMPLATES = {"client", "brain"}              # « Contacter » one client
 READERS = ["business_owner", "administrateur", "manager"]
+
+STEADY_CLIENTS = 50              # PR C: how many clients the average weighs in a small send's result
+AVG_SENDS, AVG_CLIENTS = 3, 100  # under this, a shop's own average says nothing yet
+AVG_DAYS, AVG_MAX_SENDS, AVG_MAX_ROWS = 365, 20, 3000
+SECTOR_MIN_SHOPS = 3             # never another shop's own figure
+SECTOR_KEY = "send_lift_by_sector"
+SECTOR_EVERY, SECTOR_TTL_S = timedelta(hours=24), 600
 
 HABITS = "campaign_habits"       # each no-témoin send's habit, snapshotted at the send
 
@@ -483,6 +500,137 @@ def _small_block(tid: str, c: Dict[str, Any], now: Optional[datetime]) -> Dict[s
     out.update(method="attendus", why=_why(c), window_days=W.campaign_days(c),
                ready_on=end.isoformat() if end else None,
                counts={"sent": len(c.get("recipient_ids") or []), "temoin": 0})
+    return _steady(tid, c, out)
+
+
+# ---------------------------------------------------------------------------
+# An odd number on a small send, pulled toward the average (PR C)
+# ---------------------------------------------------------------------------
+def pulled(more: float, n: int, came: int, average: float) -> float:
+    """`more` clients brought by a send to n, mixed with the average (clients
+    brought per 100) weighing STEADY_CLIENTS clients. Never more than came."""
+    if n <= 0:
+        return 0.0
+    return min((more + STEADY_CLIENTS * average / 100) * n / (n + STEADY_CLIENTS), float(came))
+
+
+def shop_average(tid: str, before: datetime, but: Optional[str] = None) -> Optional[float]:
+    """Clients brought per 100 messaged, over this shop's last group sends
+    finished by `before`; None under AVG_SENDS sends or AVG_CLIENTS clients."""
+    held: List[Row] = []
+    small: List[Row] = []
+    known: Chances = {}
+    picked = []
+    for c in _db.campaigns.find({"tenant_id": tid, "sent_at": {"$gte": before - timedelta(days=AVG_DAYS), "$lt": before}},
+                                {"_id": 0, "id": 1, "recipient_ids": 1, "holdout_ids": 1, "sent_at": 1, "kind": 1,
+                                 "offer": 1, "event": 1, "defi": 1, "visible_until": 1}
+                                ).sort("sent_at", -1).limit(3 * AVG_MAX_SENDS):
+        if c.get("id") == but or len(c.get("recipient_ids") or []) < 2 or W.campaign_end(c) > before:
+            continue
+        picked.append(c)
+        if c.get("holdout_ids"):
+            held += _rows_campaign(c)
+        else:
+            small += _small_rows(c)
+        if len(picked) >= AVG_MAX_SENDS or (len(picked) >= AVG_SENDS and len(held) + len(small) >= AVG_MAX_ROWS):
+            break
+    if len(picked) < AVG_SENDS or sum(1 for r in held + small if not r[2]) < AVG_CLIENTS:
+        return None
+    snaps = {s["campaign_id"]: s for s in _db[HABITS].find(
+        {"tenant_id": tid, "campaign_id": {"$in": [c["id"] for c in picked if c.get("id")]}}, {"_id": 0})}
+    for c in picked:
+        if not c.get("holdout_ids"):
+            known.update(_known(c, snaps.get(c.get("id"))))
+    n, brought = 0, 0.0
+    for m in (measure(tid, held, before), measure(tid, small, before, known)):
+        if m["sent"]["n"] and m["points"] is not None:
+            n += m["sent"]["n"]
+            brought += m["points"] * m["sent"]["n"]
+    return brought / n if n else None
+
+
+_sector_cache: Dict[str, Tuple[float, Dict[str, float]]] = {}
+
+
+def _sector_averages() -> Dict[str, float]:
+    hit = _sector_cache.get("by")
+    if hit and time.monotonic() - hit[0] < SECTOR_TTL_S:
+        return hit[1]
+    by = (_db.platform_settings.find_one({"key": SECTOR_KEY}, {"_id": 0, "by": 1}) or {}).get("by") or {}
+    _sector_cache["by"] = (time.monotonic(), by)
+    return by
+
+
+def learn_sectors(now: Optional[datetime] = None) -> Dict[str, float]:
+    """Each sector's average: the middle shop's, every shop weighing the
+    same, SECTOR_MIN_SHOPS at least. Stored with no shop in it."""
+    from features import client_brain as CB
+    now = now or _now()
+    shops: Dict[str, List[str]] = defaultdict(list)
+    for t in _db.tenants.find({}, {"_id": 0, "id": 1, "sector": 1}):
+        key = CB.sector_key(t.get("sector"))
+        if t.get("id") and key != "other":               # « other » is not a trade
+            shops[key].append(t["id"])
+    by: Dict[str, float] = {}
+    for key, ids in shops.items():
+        if len(ids) < SECTOR_MIN_SHOPS:
+            continue
+        got = [a for a in (shop_average(i, now) for i in ids) if a is not None]
+        if len(got) >= SECTOR_MIN_SHOPS:
+            by[key] = round(median(got), 2)
+    _db.platform_settings.update_one({"key": SECTOR_KEY}, {"$set": {"key": SECTOR_KEY, "by": by, "at": now}}, upsert=True)
+    _sector_cache.clear()
+    return by
+
+
+def learn_due(now: Optional[datetime] = None) -> Optional[Dict[str, float]]:
+    """The tick's call: the sectors, relearned once a day."""
+    now = now or _now()
+    W.steady_since()                                     # starts the rules with the first tick
+    at = _aware((_db.platform_settings.find_one({"key": SECTOR_KEY}, {"_id": 0, "at": 1}) or {}).get("at"))
+    return None if at and now - at < SECTOR_EVERY else learn_sectors(now)
+
+
+def _average(tid: str, c: Dict[str, Any], end: datetime) -> Dict[str, Any]:
+    """What this finished send is pulled toward: {"source": "shop" | "sector"
+    | None, "points"}. Found once, then kept on its habit row."""
+    q = {"tenant_id": tid, "campaign_id": c.get("id")}
+    have = (_db[HABITS].find_one(q, {"_id": 0, "steady": 1}) or {}).get("steady")
+    if isinstance(have, dict):
+        return have
+    own = shop_average(tid, end, c.get("id"))
+    if own is not None:
+        out: Dict[str, Any] = {"source": "shop", "points": round(own, 2)}
+    else:
+        from features import client_brain as CB
+        t = _db.tenants.find_one({"id": tid}, {"_id": 0, "sector": 1}) or {}
+        of = _sector_averages().get(CB.sector_key(t.get("sector")))
+        out = {"source": "sector", "points": of} if of is not None else {"source": None, "points": None}
+    try:
+        _db[HABITS].update_one({**q, "steady": {"$exists": False}}, {"$set": {"steady": out}})
+        have = (_db[HABITS].find_one(q, {"_id": 0, "steady": 1}) or {}).get("steady")
+    except Exception:
+        pass
+    return have if isinstance(have, dict) else out       # two first reads at once: the one kept
+
+
+def _steady(tid: str, c: Dict[str, Any], out: Dict[str, Any]) -> Dict[str, Any]:
+    """A finished small send's result, pulled toward the average; what really
+    happened (sent, expected) stays, its own difference in `raw`."""
+    since, n = W.steady_since(), out["sent"]["n"]
+    if out["pending"] or not n or since is None or _aware(c.get("sent_at")) < since:
+        return out
+    avg = _average(tid, c, W.campaign_end(c))
+    if not avg.get("source"):
+        return out
+    came = out["sent"]["came"]
+    more = pulled(came - out["expected_clients"], n, came, float(avg["points"]))
+    per_visitor = out["sent"]["revenue"] / came if came else 0.0
+    out["raw"] = {k: out[k] for k in ("extra_clients", "extra_revenue", "points")}
+    # the sector's figure is other shops': said, never shown
+    out["steady"] = {"source": avg["source"], "points": round(avg["points"], 1) if avg["source"] == "shop" else None}
+    out.update(extra_clients=round(more), extra_revenue=round(more * per_visitor, 2), points=round(100 * more / n, 1))
+    out["headline"] = headline(out["extra_revenue"])
     return out
 
 
