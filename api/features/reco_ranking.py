@@ -348,17 +348,18 @@ def _calculation(item: Dict[str, Any]) -> Optional[str]:
 # applying it
 # ---------------------------------------------------------------------------
 def rank(tid: Optional[str], items: List[Dict[str, Any]], base: Callable[[Dict[str, Any], int], float],
-         now: Optional[datetime] = None, by: Optional[str] = None) -> List[Dict[str, Any]]:
+         now: Optional[datetime] = None, by: Optional[str] = None, stores: Optional[List[str]] = None) -> List[Dict[str, Any]]:
     """The items, best first by base × learned × what the owner (and `by`,
     the account looking) told FidClic IA, each with `why_rank` (`place` adds its lines). An advice for
-    a day the shop is closed is left out. On any failure: the items as they
-    came, untouched."""
+    a day the shop is closed or full is left out; an idea made from the
+    owner's own words (`lead`) comes first. `stores`: the establishments
+    looked at. On any failure: the items as they came, untouched."""
     if not tid or not items:
         return items
     try:
         from features import copilot_memory as CM
         try:                                       # « Ce que FidClic IA retient » (2026-10-30)
-            cons = CM.constraints(tid, by)
+            cons = CM.constraints(tid, by, stores) if stores else CM.constraints(tid, by)
         except Exception as exc:
             print(f"reco_ranking: memory unavailable ({exc})")
             cons = {"closed": set(), "targets": set(), "avoid": set(), "said": {}}
@@ -378,7 +379,10 @@ def rank(tid: Optional[str], items: List[Dict[str, Any]], base: Callable[[Dict[s
             k = RJ.key_of(item)
             b = _f(base(item, i), 0.0)
             said_m, said = CM.item_effect(item, {k, item.get("key")}, cons)
-            if said_m is None:                     # a closed day's advice
+            if said_m is None:                     # a closed or full day's advice
+                continue
+            if item.get("said"):                   # made from the owner's words: nothing to learn, they asked for it
+                scored.append((b, i, item, {"said": f"Selon ce que vous avez dit : « {CM.scrub(item['said'])} »"}))
                 continue
             if said:
                 b = b * said_m if b > 0 else b
@@ -389,10 +393,10 @@ def rank(tid: Optional[str], items: List[Dict[str, Any]], base: Callable[[Dict[s
             if said:
                 parts = {**parts, "said": said}
             scored.append((b * m if b > 0 else b, i, item, parts))
-        scored.sort(key=lambda x: (-x[0], x[1]))
+        scored.sort(key=lambda x: (not x[2].get("lead"), -x[0], x[1]))
         out = []
         for score, _i, item, parts in scored:
-            item = dict(item)
+            item = {k: v for k, v in item.items() if k not in ("said", "lead")}
             said = (parts or {}).get("said")
             text = why({k: v for k, v in (parts or {}).items() if k != "said"}, label)
             item["why_rank"] = {"text": f"{said}. {text}" if said else text, "m": (parts or {}).get("m", 1.0), "learned": text,

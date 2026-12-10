@@ -198,6 +198,13 @@ def daily_groups(tid: str, at: datetime) -> Dict[str, List[str]]:
     visits = _visits_by_client(tid, at)
     today = at.astimezone(PARIS)
     groups: Dict[str, List[str]] = {k: [] for k in DAILY_GROUPS}
+    try:                                  # « le samedi est complet », « je ferme le lundi »: nobody is invited that day
+        from features import copilot_memory as CM
+        cons = CM.constraints(tid)
+        quiet = today.weekday() in cons["full"] | cons["closed"]
+    except Exception as exc:
+        print(f"autopilot: memory unavailable ({exc})")
+        quiet = False
     for cid, ts in visits.items():
         last = ts[-1]
         since = (at - last).total_seconds() / 86400
@@ -209,7 +216,7 @@ def daily_groups(tid: str, at: datetime) -> Dict[str, List[str]]:
                 continue
         if len(ts) >= 4:
             days = Counter(t.astimezone(PARIS).weekday() for t in ts)
-            if days.get(today.weekday(), 0) / len(ts) >= 0.5 and since >= 5:
+            if not quiet and days.get(today.weekday(), 0) / len(ts) >= 0.5 and since >= 5:
                 groups["jour_habituel"].append(cid)
                 continue
         if len(ts) == 1 and 7 <= since < 10:

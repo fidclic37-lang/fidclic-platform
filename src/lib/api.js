@@ -715,8 +715,9 @@ export const ownerAPI = {
   resetPreferences: () => api.post('/me/preferences/reset'),
   // « Ce que FidClic IA retient » — each account's own (Préférences and the Copilote)
   aiMemory: () => api.get('/me/ai-memory'),
-  addAiMemory: (text) => api.post('/me/ai-memory', { text }),
+  addAiMemory: (text, store) => api.post('/me/ai-memory', { text, ...(store ? { store } : {}) }),
   editAiMemory: (id, text) => api.patch(`/me/ai-memory/${id}`, { text }),
+  readAiMemory: () => api.post('/me/ai-memory/read'),
   deleteAiMemory: (id) => api.delete(`/me/ai-memory/${id}`),
   // Analyses — one tab per request, and the overview as a CSV.
   analyses: (params) => api.get('/owner/analyses', { params }),

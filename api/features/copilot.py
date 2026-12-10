@@ -537,7 +537,7 @@ def _closed_days(shop):
     from features import business_hours as BH
     tenant = shop.tenant or {}
     try:
-        cons = CM.constraints(shop.tid, getattr(shop, "viewer", None))
+        cons = _told(shop)
     except Exception:
         cons = {"closed": set(), "said": {}}
 
@@ -552,6 +552,87 @@ def _closed_days(shop):
     # the weekdays closed for good (Horaires' weekly day off, or said), not a one-off closure
     why.weekdays = {i for i, x in enumerate(weekly[:7]) if x.get("closed")} | set(cons["closed"])
     return why
+
+
+def _told(shop) -> Dict[str, Any]:
+    """What the owner (and the account looking) told FidClic IA, for these
+    establishments (features/copilot_memory.constraints)."""
+    ids = getattr(getattr(shop, "scope", None), "ids", None)
+    args = (shop.tid, getattr(shop, "viewer", None))
+    return CM.constraints(*args, ids) if ids else CM.constraints(*args)
+
+
+def fill_day(shop, cons: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """The day to fill, from the owner's words (user, 2026-12-10: « samedi ko
+    business full rehta hai, weekdays mein add karne hai »): the day asked
+    for — the quietest, of several — or, when a day is said full, the shop's
+    quietest open day. None when nothing was said, or no day is left."""
+    try:
+        cons = cons or _told(shop)
+    except Exception as exc:
+        print(f"copilot: memory unavailable ({exc})")
+        return None
+    if not cons.get("fill") and not cons.get("full"):
+        return None
+    closed = _closed_days(shop)
+    base = _weekday_bases(shop, closed)
+    shut = set(getattr(closed, "weekdays", set())) | cons["full"]
+    asked = set(cons["fill"]) - shut
+    if cons["fill"]:
+        # of several days asked for, one the shop has visits on: « la
+        # semaine » of a shop shut on Mondays that never said so
+        pool = (asked & set(base)) or (asked if len(asked) == 1 else set())
+        said = lambda d: cons["said"].get(("fill", d))   # noqa: E731
+    else:
+        pool = set(base) - shut
+        said = lambda d: cons["said"].get(("full", min(cons["full"])))   # noqa: E731
+    if not pool:
+        return None
+    day = min(pool, key=lambda d: (base.get(d, 0.0), d))
+    top = max(base, key=lambda d: base[d]) if base else None
+    return {"day": day, "visits": base.get(day), "top": top if top != day else None, "top_visits": base.get(top) if top is not None else None,
+            "full": top in cons["full"], "said": said(day), "plain": "offres" in cons["avoid"]}
+
+
+def fill_day_of(tid: str, email: Optional[str], store: Optional[str]) -> Optional[int]:
+    """The same day, for the brain's list — without the whole shop read."""
+    from types import SimpleNamespace
+    scope = S.Scope(tenant_id=tid, ids=[store]) if store else None
+    got = fill_day(SimpleNamespace(tid=tid, at=_now(), scope=scope, viewer=email,
+                                   tenant=_db.tenants.find_one({"id": tid}) or {}))
+    return got["day"] if got else None
+
+
+def said_ideas(shop, cons: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """The ideas the owner's own words give: the day to fill, then those the
+    model wrote (features/memory_ideas) — {key, title, body, template, day,
+    button, said}, for the Copilote, Insights and the Tableau de bord."""
+    out: List[Dict[str, Any]] = []
+    try:
+        cons = cons or _told(shop)
+        f = fill_day(shop, cons)
+        E = _engine()
+        if f:
+            day = E.WEEKDAY_FR[f["day"]]
+            many = lambda n: "moins d'une visite" if n < 0.5 else f"environ {round(n)} visite{'s' if round(n) > 1 else ''}"   # noqa: E731
+            if f["visits"] is None:
+                body = f"C'est un jour que vous voulez remplir : invitez vos clients à venir le {day}."
+            elif f["top"] is None:
+                body = f"Vous faites {many(f['visits'])} un {day} : invitez vos clients ce jour-là."
+            else:
+                top = E.WEEKDAY_FR[f["top"]]
+                body = (f"Vous faites {many(f['visits'])} un {day}, contre {round(f['top_visits'])} un {top}"
+                        f"{', déjà complet' if f['full'] else ''} : invitez vos clients le {day}.")
+            out.append({"key": "remplir_jour", "title": f"Remplissez votre {day}", "body": body, "icon": "repeat", "tone": "green",
+                        "template": "visite_jour" if f["plain"] else "offre_jour", "day": f["day"],
+                        "button": "Préparer le message" if f["plain"] else "Créer l'offre", "said": f["said"], "everyone": True})
+        for i in cons.get("ideas") or []:
+            out.append({"key": f"dit:{i['id']}", "title": i["title"], "body": i["why"] or "Une idée tirée de ce que vous nous avez dit.",
+                        "icon": "star", "tone": "violet", "template": f"dit:{i['id']}", "day": None,
+                        "button": "Voir le message", "said": i["said"], "everyone": False})
+    except Exception as exc:                              # never a broken page
+        print(f"copilot: ideas from the owner's words unavailable ({exc})")
+    return out
 
 
 def _weekday_bases(shop, closed=None, counts=None) -> Dict[int, float]:
@@ -645,7 +726,11 @@ def forecast_week(shop) -> Dict[str, Any]:
 
 def _affluence(shop, fc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     E = _engine()
-    open_days = [d for d in fc["days"] if not d.get("closed")]
+    try:
+        full = _told(shop)["full"]               # « le samedi est complet »: no offer to prepare that day
+    except Exception:
+        full = set()
+    open_days = [d for d in fc["days"] if not d.get("closed") and d.get("weekday") not in full]
     if not open_days or not fc["mean"]:
         return None
     peak = max(open_days, key=lambda d: d["predicted"])
@@ -829,6 +914,22 @@ def _library(shop) -> List[Dict[str, Any]]:
                             "button": lv["label"]},
                     "audience": 0, "worth": {"visits": 0, "euros": 0},
                     "score": shop.monthly * 0.01, "ids": []})
+
+    # What the owner told FidClic IA (the brain icon, 2026-12-10): two ideas
+    # lead the page, the others keep their place. No visits or euros promised.
+    top = max([i["score"] for i in out] or [0.0])
+    for n, x in enumerate(said_ideas(shop)):
+        who = ([c["id"] for c in shop.people if (d := E._aware(c.get("last_visit_date"))) and (shop.at - d).days <= 60]
+               if x["everyone"] else [])
+        if not shop.people or (x["everyone"] and not who):
+            continue
+        out.append({"key": x["key"], "kind": "campaign", "chip": "Selon vous", "tone": x["tone"], "icon": x["icon"],
+                    "title": x["title"], "body": x["body"],
+                    "metrics": ([{"icon": "users", "label": f"{len(who)} client{'s' if len(who) > 1 else ''} à inviter"}] if who else []),
+                    "cta": {"kind": "template", "template": x["template"], "label": x["button"],
+                            **({"day": x["day"]} if x["day"] is not None else {})},
+                    "audience": len(who), "worth": {"visits": 0, "euros": 0}, "score": top + 1 if n < 2 else shop.monthly * 0.02,
+                    "ids": who, "said": x["said"], "lead": n < 2})
     return out
 
 
@@ -870,13 +971,14 @@ def recommendations(shop) -> List[Dict[str, Any]]:
     from features import reco_ranking as RR
     # the shop's clock, one for the whole page: the day's draw and the journal's day (2026-10-31:
     # the real date crept in, and tests passed or failed with the calendar)
-    return RR.rank(shop.tid, items, lambda i, _n: i["score"], shop.at, by=getattr(shop, "viewer", None))
+    return RR.rank(shop.tid, items, lambda i, _n: i["score"], shop.at, by=getattr(shop, "viewer", None),
+                   stores=getattr(scope, "ids", None))
 
 
 def _public(i: Dict[str, Any]) -> Dict[str, Any]:
     """What the page gets: never the clients' ids — `segment` opens them on
     the Segmentation page (segmentation.members)."""
-    out = {k: v for k, v in i.items() if k not in ("score", "ids")}
+    out = {k: v for k, v in i.items() if k not in ("score", "ids", "said", "lead")}
     if i.get("ids"):
         out["segment"] = f"reco:{i['key']}"
     return out
@@ -1046,7 +1148,7 @@ def opportunities(shop, fc: Dict[str, Any]) -> List[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 SHORT = {"relance_inactifs": "Relance inactifs", "offre_jour": "Offre spéciale",
          "a_risque": "Reconquête habitués", "anniversaires": "Anniversaires",
-         "seconde_visite": "2e visite",
+         "seconde_visite": "2e visite", "remplir_jour": "Jour à remplir",
          "proximite": "Offre locale", "palier_vip": "Palier VIP",
          "avis_google": "Demande d'avis", "anniversaire_auto": "Push Wallet anniversaire",
          "analyse": "Analyse résultats"}
@@ -1119,15 +1221,36 @@ def _plan(shop, recs: List[Dict[str, Any]], rebuild: bool = False) -> Dict[str, 
         # an equality query, which the upsert below can retry on a race
         _db.copilot_plans.update_one({"tenant_id": shop.tid, "store": None}, {"$set": {"store": key}})
     expired = doc and date.fromisoformat(doc["start"]) + timedelta(days=7) <= shop.at.date()
+    # the owner told FidClic IA something new: a plan nothing was prepared
+    # from is made again; from any other, only what it goes against leaves
+    cons, told = _told_for_plan(shop)
+    if doc and (doc.get("told") or "") != told and not any(s.get("campaign_id") for s in doc["steps"]):
+        rebuild = True
     if not doc or expired or rebuild:
         fresh = _build_plan(shop, recs)
+        fresh["told"] = told
         fresh["autopilot"] = bool(doc and doc.get("autopilot"))
         try:
             _db.copilot_plans.update_one(q, {"$set": fresh}, upsert=True)
         except DuplicateKeyError:
             pass                          # two first loads at once: the other one's plan is read below
         doc = _db.copilot_plans.find_one(q, {"_id": 0})
+    if doc and cons:
+        doc = {**doc, "steps": [s for s in doc["steps"] if s.get("campaign_id") or CM.item_effect(
+            {"cta": {"day": s.get("day")}}, {s.get("key"), s.get("template")}, cons)[0] is not None]}
     return doc
+
+
+def _told_for_plan(shop) -> Tuple[Dict[str, Any], str]:
+    """(what the owner told FidClic IA, its signature) — ({}, "") when nothing
+    of it changes a plan."""
+    try:
+        cons = _told(shop)
+    except Exception:
+        return {}, ""
+    sig = [sorted(cons[k]) for k in ("closed", "full", "fill")] + [sorted(k for k, (m, _t) in cons["effects"].items() if m is None),
+                                                                   [i["id"] for i in cons["ideas"]]]
+    return (cons, json.dumps(sig)) if any(sig) else ({}, "")
 
 
 def _save_steps(doc: Dict[str, Any], steps: List[Dict[str, Any]], **extra) -> None:
@@ -1188,7 +1311,8 @@ def _step_view(shop, doc: Dict[str, Any], step: Dict[str, Any], recs_by_key: Dic
         status, tone = ("À suivre", "blue") if sent else ("Après les envois", "slate")
     rec = recs_by_key.get(step["key"])
     return {"id": step["id"], "date": d.isoformat(), "when": when, "key": step["key"],
-            "kind": step["kind"], "title": SHORT.get(step["key"], step["key"]),
+            "kind": step["kind"], "title": SHORT.get(step["key"]) or (rec or {}).get("title")
+            or ("Votre idée" if str(step["key"]).startswith("dit:") else step["key"]),
             "status": status, "tone": tone,
             "audience": (camp or {}).get("targeted_count") or (rec or {}).get("audience"),
             "can_approve": step["kind"] == "campaign" and status in ("Préparée", "À faire"),
@@ -1533,6 +1657,7 @@ def approve(step_id: str, request: Request = None,
 INTENTS: List[Tuple[str, Tuple[str, ...]]] = [
     ("relance_inactifs", ("inactif", "inactive", "relanc", "re-engage", "reengage", "revenir", "reviennent", "bring back")),
     ("offre_jour", ("week-end", "weekend", "vendredi", "samedi", "dimanche", "friday", "saturday", "sunday", "ventes", "sales")),
+    ("remplir_jour", ("rempli", "jour creux", "jours creux", "calme", "en semaine", "weekday", "quiet")),
     ("anniversaires", ("anniversaire", "birthday")),
     ("a_risque", ("risque", "partir", "perdre", "habitue", "at risk")),
     ("proximite", ("local", "proximite", "quartier", "a cote", "nearby")),

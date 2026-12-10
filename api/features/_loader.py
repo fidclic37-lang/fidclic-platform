@@ -124,6 +124,7 @@ MODULES = [
     # (history + weather + local events), a 7-day plan with Autopilot, and a chat
     # grounded on the shop's own figures.
     "features.copilot_memory",
+    "features.memory_ideas",           # the ideas made from what the owner told FidClic IA (no router)
     "features.copilot_tools",          # the Copilote's read-only tools (no router)         # the Copilote's memory: every message kept, facts, summary
     "features.calculs",                # « Comment c'est calculé »: every figure's rule
     "features.copilot",

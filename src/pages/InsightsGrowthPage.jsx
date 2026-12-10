@@ -315,7 +315,7 @@ export default function InsightsGrowthPage() {
 
   const act = async (item) => {
     const cta = item.cta;
-    if (cta.kind === 'template') { navigate(`/dashboard/campaigns?template=${encodeURIComponent(cta.template)}&from=insights`); return; }
+    if (cta.kind === 'template') { navigate(`/dashboard/campaigns?template=${encodeURIComponent(cta.template)}${cta.day !== undefined ? `&day=${cta.day}` : ''}&from=insights`); return; }
     if (cta.kind === 'navigate') { navigate(cta.to); return; }
     if (cta.kind === 'scroll') { scrollTo(cta.target); return; }
     if ((cta.kind === 'google_review' || cta.kind === 'activate') && !owner) {

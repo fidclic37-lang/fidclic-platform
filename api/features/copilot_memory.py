@@ -53,6 +53,9 @@ PASS_SECONDS = 120.0       # …and its time: what is left waits for the next pa
 PASS_WORKERS = 6           # model calls at once (only the calls: the database stays in one thread)
 ACCOUNT_MESSAGES = 400     # one account's new messages read in one pass
 ROLES = ["business_owner", "administrateur", "manager", "staff"]
+RULES_V = 2                # the kinds of firm facts a line was read for (2: full days and days to fill)
+PER_READ = 10               # lines read for their firm facts by one « lire maintenant »
+READS_PER_DAY = 20         # « lire maintenant » per account: beyond, the regular pass reads
 
 EXTRACT_MARK = "FAITS_DURABLES"
 SUMMARY_MARK = "RESUME_CONVERSATION"
@@ -145,20 +148,35 @@ def facts(tid: str, by: Optional[str]) -> List[Dict[str, Any]]:
     return list(_db.copilot_memory.find({"tenant_id": tid, "by": by}, {"_id": 0}).sort("at", -1).limit(FACTS_MAX))
 
 
+def store_named(tid: str, text: str) -> Optional[str]:
+    """The establishment a sentence names (« à Bastille, le samedi… »): by a
+    word of its name the others do not share. None: none, or several."""
+    from features import team_access as TA
+    stores = TA.stores(tid)
+    if len(stores) < 2:
+        return None
+    words = {s["id"]: {w for w in _fold(s["name"]).split() if len(w) >= 4} for s in stores}
+    said = set(_fold(text).split())
+    hit = [i for i, ws in words.items() if said & (ws - set().union(*(o for j, o in words.items() if j != i)))]
+    return hit[0] if len(hit) == 1 else None
+
+
 def add(tid: str, by: Optional[str], text: str, source: str,
-        src_at: Optional[List[datetime]] = None) -> Optional[Dict[str, Any]]:
+        src_at: Optional[List[datetime]] = None, store: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Keep a fact, once. None when it is already known or there is no room."""
     t = _clean_fact(text)[:FACT_MAX]
     if len(t) < 3 or not by:
         return None
     key = _fold(t)
+    store = store or store_named(tid, t)
     for f in facts(tid, by):
-        if _fold(f.get("text")) == key:
+        if _fold(f.get("text")) == key and f.get("store") == store:
             return None
     if _db.copilot_memory.count_documents({"tenant_id": tid, "by": by}) >= FACTS_MAX:
         return None
     now = NOW()
     doc = {"id": uuid.uuid4().hex, "tenant_id": tid, "by": by, "text": t, "source": source, "at": now, "updated_at": now,
+           "store": store,                           # the establishment it is about; None: the whole shop
            "src_at": list(src_at or []),             # the messages it came from: deleting it forgets them
            "rules": rules_of(t), "rules_by": "regle"}   # firm facts at once; the model refines them next pass
     _db.copilot_memory.insert_one(dict(doc))
@@ -211,7 +229,7 @@ def _aware(d: datetime) -> datetime:
 
 def _public(f: Dict[str, Any]) -> Dict[str, Any]:
     at = f.get("updated_at") or f.get("at")
-    return {"id": f["id"], "text": f["text"], "source": f.get("source") or "chat",
+    return {"id": f["id"], "text": f["text"], "source": f.get("source") or "chat", "store": f.get("store"),
             "at": at.isoformat() if isinstance(at, datetime) else at}
 
 
@@ -483,6 +501,10 @@ def learn_due(now: Optional[datetime] = None) -> Dict[str, Any]:
         _rules_pass(budget, deadline, out)
     except Exception:
         out["failures"] += 1
+    try:
+        _ideas_pass(budget, deadline, out)
+    except Exception:
+        out["failures"] += 1
     out["accounts"] = len(accounts)
     return out
 
@@ -516,7 +538,6 @@ AVOID = {
     "avis_google": ("avis google", "avis"),
     "relances": ("relance", "relancer"),
 }
-_CLOSED = re.compile(r"ferm|pas ouvert|ne (?:travaill|bosse|ouvr)|n'ouvr|repos|conge|jour off|on ne bosse pas")
 _AIM = re.compile(r"cibl|vise|viser|clientele|surtout|principalement|majoritairement|beaucoup d|attir|touch|public|pour les")
 _NO = re.compile(r"\b(?:pas|jamais|sans|aucune?|evit\w*|refus\w*|interdit\w*|ne veu\w* pas|n'aime pas|ne fais pas|stop)\b")
 RULES_MARK = "FAITS_FERMES"
@@ -524,7 +545,9 @@ _RULES_SYSTEM = (
     f"[{RULES_MARK}] Un commerçant a dit cette phrase à son assistant. Extrais les faits fermes, en JSON "
     "UNIQUEMENT : {\"jours_fermes\": [jours en minuscules parmi lundi…dimanche où le commerce est FERMÉ], "
     "\"cible\": [clientèles qu'il VISE parmi " + ", ".join(TARGETS) + "], \"eviter\": [ce qu'il NE VEUT PAS "
-    "proposer parmi " + ", ".join(AVOID) + "]}. Listes vides si la phrase ne le dit pas clairement."
+    "proposer parmi " + ", ".join(AVOID) + " — pour TOUS les jours], \"jours_pleins\": [jours où il a déjà assez de monde, ou où il "
+    "ne veut pas d'offre], \"jours_a_remplir\": [jours trop calmes, où il veut plus de monde]}. Les jours en français, en "
+    "minuscules ; « en semaine » : lundi à vendredi. Listes vides si la phrase ne le dit pas clairement."
 )
 
 
@@ -535,25 +558,48 @@ def _words(text: str) -> str:
 
 def rules_of(text: str) -> Dict[str, List[Any]]:
     """The firm facts a sentence says, by rules (at once; the model refines
-    them in the regular pass): {jours_fermes: [0-6], cible: [...], eviter: [...]}."""
+    them in the regular pass): {jours_fermes, jours_pleins, jours_a_remplir:
+    [0-6], cible: [...], eviter: [...]}."""
+    from services import said_days
     w = _words(text)
-    closed: List[int] = []
-    if _CLOSED.search(w):
-        closed = [i for i, d in enumerate(WEEKDAYS_FR) if re.search(rf"\b{d}s?\b", w)]
-        if re.search(r"\bweek ?end", w):
-            closed = sorted(set(closed) | {5, 6})
+    days = said_days.read(text)
     cible = sorted(k for k, kws in TARGETS.items() if any(kw in w for kw in kws)) if _AIM.search(w) else []
     eviter = sorted(k for k, kws in AVOID.items() if any(kw in w for kw in kws)) if _NO.search(w) else []
-    return {"jours_fermes": closed, "cible": cible, "eviter": eviter}
+    if days["full"] and "offres" in eviter:          # « pas de promo le samedi »: that day's, not every day's
+        eviter.remove("offres")
+    return {"jours_fermes": days["closed"], "jours_pleins": days["full"], "jours_a_remplir": days["fill"],
+            "cible": cible, "eviter": eviter}
 
 
-def _clean_rules(data: Any) -> Optional[Dict[str, List[Any]]]:
+def _clean_rules(data: Any, text: str = "") -> Optional[Dict[str, List[Any]]]:
+    """The model's reading, words outside the lists dropped; what it left out
+    is read by rules."""
     if not isinstance(data, dict):
         return None
-    days = [WEEKDAYS_FR.index(d) for d in (data.get("jours_fermes") or []) if isinstance(d, str) and d.lower() in WEEKDAYS_FR]
-    return {"jours_fermes": sorted(set(days)),
-            "cible": sorted({x for x in (data.get("cible") or []) if x in TARGETS}),
-            "eviter": sorted({x for x in (data.get("eviter") or []) if x in AVOID})}
+    own = rules_of(text)
+
+    def listed(k: str) -> Optional[List[Any]]:
+        return data[k] if isinstance(data.get(k), list) else None
+
+    def days(k: str) -> List[int]:
+        v = listed(k)
+        return own[k] if v is None else sorted({WEEKDAYS_FR.index(d.lower()) for d in v if isinstance(d, str) and d.lower() in WEEKDAYS_FR})
+
+    def words(k: str, known: Dict[str, Any]) -> List[str]:
+        v = listed(k)
+        return own[k] if v is None else sorted({x for x in v if isinstance(x, str) and x in known})
+    out: Dict[str, List[Any]] = {k: days(k) for k in ("jours_fermes", "jours_pleins", "jours_a_remplir")}
+    out["jours_pleins"] = [d for d in out["jours_pleins"] if d not in out["jours_fermes"]]
+    out["jours_a_remplir"] = [d for d in out["jours_a_remplir"] if d not in out["jours_fermes"] + out["jours_pleins"]]
+    return {**out, "cible": words("cible", TARGETS), "eviter": words("eviter", AVOID)}
+
+
+def _rules(f: Dict[str, Any]) -> Dict[str, List[Any]]:
+    """A line's firm facts; one read before full days existed is completed by rules."""
+    r = f.get("rules")
+    if not r:
+        return rules_of(f.get("text") or "")
+    return r if "jours_pleins" in r else {**rules_of(f.get("text") or ""), **r}
 
 
 def _owner(tid: str) -> Optional[str]:
@@ -567,18 +613,26 @@ def shop_facts(tid: str, by: Optional[str]) -> List[Dict[str, Any]]:
     out, seen = [], set()
     for who in [owner] + ([by] if by and by != owner else []):
         for f in facts(tid, who) if who else []:
-            k = _fold(f.get("text"))
+            k = (_fold(f.get("text")), f.get("store"))
             if k not in seen:
                 seen.add(k)
                 out.append(f)
     return out
 
 
+def _store_names(tid: str) -> Dict[str, str]:
+    from features import team_access as TA
+    return {s["id"]: s["name"] for s in TA.stores(tid)}
+
+
 def memory_block(tid: str, by: Optional[str]) -> str:
     """What every AI that writes is told — scrubbed, within MEMO_CHARS."""
     lines, used = [], 0
-    for f in shop_facts(tid, by):
-        line = f"- {scrub(f['text'])}"
+    said = shop_facts(tid, by)
+    names = _store_names(tid) if any(f.get("store") for f in said) else {}
+    for f in said:
+        about = f" ({names[f['store']]} uniquement)" if f.get("store") in names and len(names) > 1 else ""
+        line = f"- {scrub(f['text'])}{about}"
         if used + len(line) > MEMO_CHARS:
             break
         lines.append(line)
@@ -586,23 +640,45 @@ def memory_block(tid: str, by: Optional[str]) -> str:
     return ("Ce que le commerçant a dit à FidClic IA (à respecter) :\n" + "\n".join(lines)) if lines else ""
 
 
-def constraints(tid: str, by: Optional[str] = None) -> Dict[str, Any]:
-    """{closed: {0-6}, targets: {...}, avoid: {...}, said: {(kind, value): fact text}}."""
-    out: Dict[str, Any] = {"closed": set(), "targets": set(), "avoid": set(), "said": {}}
-    for f in shop_facts(tid, by):
-        r = f.get("rules") or rules_of(f.get("text") or "")
-        for kind, key, vals in (("closed", "jours_fermes", r.get("jours_fermes")), ("targets", "cible", r.get("cible")),
-                                ("avoid", "eviter", r.get("eviter"))):
-            for v in vals or []:
+def about(tid: str, said: List[Dict[str, Any]], stores: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+    """The lines that speak of these establishments (None: the whole shop,
+    where a line about one of several does not hold)."""
+    if not any(f.get("store") for f in said):
+        return said
+    ids = list(_store_names(tid))
+    here = set(stores or []) if stores else (set(ids) if len(ids) < 2 else set())
+    return [f for f in said if not f.get("store") or f["store"] in here]
+
+
+def constraints(tid: str, by: Optional[str] = None, stores: Optional[List[str]] = None) -> Dict[str, Any]:
+    """{closed, full, fill: {0-6}, targets, avoid: {...}, said: {(kind, value):
+    fact text}, effects: {idea: (multiplier or None, fact text)}, ideas: [...]}."""
+    out: Dict[str, Any] = {"closed": set(), "full": set(), "fill": set(), "targets": set(), "avoid": set(), "said": {},
+                           "effects": {}, "ideas": []}
+    said = about(tid, shop_facts(tid, by), stores)
+    for f in said:
+        r = _rules(f)
+        for kind, key in (("closed", "jours_fermes"), ("full", "jours_pleins"), ("fill", "jours_a_remplir"),
+                          ("targets", "cible"), ("avoid", "eviter")):
+            for v in r.get(key) or []:
                 out[kind].add(v)
                 out["said"].setdefault((kind, v), f["text"])
+    out["full"] -= out["closed"]
+    out["fill"] -= out["closed"] | out["full"]
+    if said:
+        try:                                        # what the model read in the owner's lines (features/memory_ideas)
+            from features import memory_ideas as MI
+            out.update(MI.current(tid, said))
+        except Exception as exc:
+            print(f"copilot_memory: ideas unavailable ({exc})")
     return out
 
 
 _KEY_TARGETS = {"relance_inactifs": {"inactifs"}, "a_risque": {"inactifs"}, "etudiants": {"etudiants"}, "proximite": {"quartier"}, "offre_locale": {"quartier"}, "seconde_visite": {"nouveaux"},
                 "one_timers": {"nouveaux"}, "nouveaux_j7": {"nouveaux"}, "loyal": {"fideles"}, "palier_vip": {"fideles"},
                 "familles": {"familles"}, "seniors": {"seniors"}}
-_KEY_AVOID = {"offre_jour": {"offres"}, "anniversaires": {"anniversaires"}, "avis_google": {"avis_google"},
+_KEY_AVOID = {"offre_jour": {"offres"}, "offre_moment": {"offres"}, "happy_hour": {"offres"}, "heures_creuses": {"offres"},
+              "anniversaire": {"anniversaires"}, "anniversaires_semaine": {"anniversaires"}, "anniversaire_auto": {"anniversaires"}, "anniversaires": {"anniversaires"}, "avis_google": {"avis_google"},
               "parrainage": {"parrainage"}, "relance_inactifs": {"relances"}, "a_risque": {"relances"}}
 
 
@@ -627,30 +703,41 @@ def _item_days(item: Dict[str, Any], text: str) -> set:
 
 def item_effect(item: Dict[str, Any], keys: Any, cons: Dict[str, Any]) -> Tuple[Optional[float], Optional[str]]:
     """(multiplier, « Selon ce que vous avez dit : … ») — None: not shown (an
-    advice for a day the shop is closed)."""
-    if not (cons["closed"] or cons["targets"] or cons["avoid"]):
+    advice for a day the shop is closed or full, an idea the model found useless)."""
+    full, fill, effects = cons.get("full") or set(), cons.get("fill") or set(), cons.get("effects") or {}
+    if not (cons["closed"] or cons["targets"] or cons["avoid"] or full or fill or effects):
         return 1.0, None
     text = _item_text(item)
     days = _item_days(item, text)
-    if days and days <= cons["closed"]:
+    if days and days <= cons["closed"] | full:
         return None, None
     said = lambda kind, v: f"Selon ce que vous avez dit : « {scrub(cons['said'][(kind, v)])} »"   # noqa: E731
     keys = {k for k in ([keys] if isinstance(keys, str) or keys is None else keys) if k}   # its template and its own key
+    read = [effects[k] for k in keys if k in effects]          # what the model read in the owner's words
+    if any(m is None for m, _t in read):
+        return None, None
     targets = set().union(*(_KEY_TARGETS.get(k, set()) for k in keys)) | {k for k, kws in TARGETS.items() if any(kw in text for kw in kws)}
     hit = sorted(targets & cons["targets"])
     if hit:
         return 1.5, said("targets", hit[0])
+    hit = sorted(days & fill)
+    if hit:
+        return 1.5, said("fill", hit[0])
     kinds = set().union(*(_KEY_AVOID.get(k, set()) for k in keys)) | {k for k, kws in AVOID.items() if any(kw in text for kw in kws)}
     hit = sorted(kinds & cons["avoid"])
     if hit:
         return 0.5, said("avoid", hit[0])
+    if read:
+        return read[0][0], f"Selon ce que vous avez dit : « {scrub(read[0][1])} »"
     return 1.0, None
 
 
-def _rules_pass(budget: List[int], deadline: float, out: Dict[str, Any]) -> None:
+def _rules_pass(budget: List[int], deadline: float, out: Dict[str, Any], who: Optional[Dict[str, Any]] = None) -> None:
     """Each fact read once by the model for its firm facts (closed days,
-    clients aimed at, offers not wanted)."""
-    todo = list(_db.copilot_memory.find({"rules_by": {"$ne": "ia"}}, {"_id": 0, "id": 1, "text": 1, "tenant_id": 1})
+    days full or to fill, clients aimed at, offers not wanted). `who`: one
+    account's only (« lire maintenant »)."""
+    todo = list(_db.copilot_memory.find({"$or": [{"rules_by": {"$ne": "ia"}}, {"rules_v": {"$ne": RULES_V}}], **(who or {})},
+                                        {"_id": 0, "id": 1, "text": 1, "tenant_id": 1})
                 .sort("updated_at", 1).limit(max(0, budget[0])))
     if not todo:
         return
@@ -664,14 +751,119 @@ def _rules_pass(budget: List[int], deadline: float, out: Dict[str, Any]) -> None
             continue
         m = re.search(r"\{.*\}", str(reply), re.DOTALL)
         try:
-            rules = _clean_rules(json.loads(m.group(0))) if m else None
+            rules = _clean_rules(json.loads(m.group(0)), f.get("text") or "") if m else None
         except Exception:
             rules = None
         if rules is None:
             out["failures"] += 1
             continue
-        _db.copilot_memory.update_one({"id": f["id"], "text": f["text"]}, {"$set": {"rules": rules, "rules_by": "ia"}})
+        _db.copilot_memory.update_one({"id": f["id"], "text": f["text"]}, {"$set": {"rules": rules, "rules_by": "ia", "rules_v": RULES_V}})
         out["rules"] = out.get("rules", 0) + 1
+
+
+def _ideas_pass(budget: List[int], deadline: float, out: Dict[str, Any], only: Optional[str] = None) -> None:
+    """The owner's new lines read once for the ideas they give
+    (features/memory_ideas): one question per shop. `only`: that shop's."""
+    from features import memory_ideas as MI
+    jobs = []
+    for tid in ([only] if only else MI.waiting(max(0, budget[0]))):
+        q = MI.question(tid)
+        if q and len(jobs) < budget[0]:
+            jobs.append((tid, *q))
+    for (tid, lines, _q), reply in zip(jobs, _run([j[2] for j in jobs], deadline)):
+        if reply is _SKIP:
+            continue
+        budget[0] -= 1
+        if MI.answered(tid, lines, reply if isinstance(reply, str) else None):
+            out["ideas"] = out.get("ideas", 0) + 1
+        else:
+            out["failures"] += 1
+
+
+# ---------------------------------------------------------------------------
+# what each line changes, said in the list
+# ---------------------------------------------------------------------------
+_TARGET_FR = {"etudiants": "étudiants", "familles": "familles", "seniors": "seniors", "jeunes": "jeunes", "professionnels": "professionnels",
+              "quartier": "clients du quartier", "touristes": "touristes", "nouveaux": "nouveaux clients", "fideles": "clients fidèles",
+              "inactifs": "clients inactifs"}
+_AVOID_FR = {"offres": "offres et promotions", "anniversaires": "messages d'anniversaire", "parrainage": "parrainage",
+             "avis_google": "avis Google", "relances": "relances"}
+PLAIN = "Pris en compte dans le chat et les messages rédigés par FidClic IA"
+
+
+def _day_names(days: List[int]) -> str:
+    n = [WEEKDAYS_FR[d] for d in days]
+    if len(n) == 7:
+        return "tous les jours"
+    return n[0] if len(n) == 1 else f"{', '.join(n[:-1])} et {n[-1]}"
+
+
+def effects_of(f: Dict[str, Any], read: Optional[Dict[str, Any]] = None, fill: Optional[int] = None) -> List[Dict[str, str]]:
+    """What a line changes, in the owner's words. `read`: what the model made
+    of it; `fill`: the day the shop's « remplir » idea offers now."""
+    r = _rules(f)
+    out: List[Dict[str, str]] = []
+
+    def say(kind: str, text: str) -> None:
+        out.append({"kind": kind, "text": text[:1].upper() + text[1:]})
+    closed, full, wanted = r.get("jours_fermes") or [], r.get("jours_pleins") or [], r.get("jours_a_remplir") or []
+    if closed:
+        say("closed", f"{_day_names(closed)} fermé{'s' if len(closed) > 1 else ''} : aucune offre {'ces jours-là' if len(closed) > 1 else 'ce jour-là'}")
+    if full:
+        say("full", f"{_day_names(full)} : plus aucune offre {'ces jours-là' if len(full) > 1 else 'ce jour-là'}")
+    if fill is not None and (fill in wanted or (full and not wanted)):
+        say("idea", f"Idée ajoutée : remplir le {WEEKDAYS_FR[fill]}")
+    if r.get("cible"):
+        say("up", "En priorité : " + ", ".join(_TARGET_FR.get(k, k) for k in r["cible"]))
+    if r.get("eviter"):
+        say("down", "Moins proposé : " + ", ".join(_AVOID_FR.get(k, k) for k in r["eviter"]))
+    read = read or {}
+    for i in read.get("ideas") or []:
+        say("idea", f"Idée ajoutée : {i['title']}")
+    for word, one, many, kind in (("plus", "mise en avant", "mises en avant", "up"), ("moins", "moins proposée", "moins proposées", "down"),
+                                  ("cacher", "retirée", "retirées", "full")):
+        n = sum(1 for e in (read.get("effects") or {}).values() if e == word)
+        if n:
+            say(kind, f"{n} idée{'s' if n > 1 else ''} {many if n > 1 else one}")
+    return out or [{"kind": "plain", "text": PLAIN}]
+
+
+def _listing(token_data: TokenData) -> Dict[str, Any]:
+    tid, mine = token_data.tenant_id, facts(token_data.tenant_id, token_data.email)
+    names = _store_names(tid)
+    read: Dict[str, Any] = {}
+    fill: Dict[Optional[str], Optional[int]] = {}
+    try:
+        from features import copilot as K, memory_ideas as MI
+        read = MI.per_line(tid, [f["id"] for f in mine]) if mine else {}
+        for store in {f.get("store") for f in mine if _rules(f).get("jours_pleins") or _rules(f).get("jours_a_remplir")}:
+            fill[store] = K.fill_day_of(tid, token_data.email, store if store in names and len(names) > 1 else None)
+    except Exception as exc:                        # the list opens whatever happens
+        print(f"copilot_memory: effects unavailable ({exc})")
+    items = [{**_public(f), "store_name": names.get(f.get("store")) if len(names) > 1 else None,
+              "effects": effects_of(f, read.get(f["id"]), fill.get(f.get("store"))),
+              "reading": _llm_ready() and (f.get("rules_by") != "ia" or "ideas_by" not in f)} for f in mine]
+    return {"items": items, "count": len(items), "max_chars": FACT_MAX,
+            "stores": [{"id": i, "name": n} for i, n in names.items() if i in _held(token_data)] if len(names) > 1 else []}
+
+
+def _held(token_data: TokenData) -> List[str]:
+    """The establishments this account covers."""
+    from features import store_scope as S
+    try:
+        return S.resolve(token_data, None).allowed
+    except HTTPException:
+        return []
+
+
+def _store_of(token_data: TokenData, store: Optional[str]) -> Optional[str]:
+    if not store:
+        return None
+    if store not in _store_names(token_data.tenant_id):
+        raise HTTPException(status_code=400, detail="Établissement inconnu.")
+    if store not in _held(token_data):
+        raise HTTPException(status_code=403, detail="Cet établissement ne vous est pas attribué.")
+    return store
 
 
 # ---------------------------------------------------------------------------
@@ -679,6 +871,7 @@ def _rules_pass(budget: List[int], deadline: float, out: Dict[str, Any]) -> None
 # ---------------------------------------------------------------------------
 class FactIn(BaseModel):
     text: str
+    store: Optional[str] = None      # the establishment it is about; none: the whole shop
 
 
 def _text(body: FactIn) -> str:
@@ -702,23 +895,60 @@ def _mine(token_data: TokenData, fid: str) -> Dict[str, Any]:
     return f
 
 
+def _forget_ideas(f: Dict[str, Any]) -> None:
+    try:
+        from features import memory_ideas as MI
+        MI.drop(f["tenant_id"], f["id"])
+    except Exception as exc:
+        print(f"copilot_memory: ideas not removed ({exc})")
+
+
 @router.get("/api/me/ai-memory")
 def list_memory(token_data: TokenData = Depends(require_role(ROLES, partial_ok=True))):
-    items = [_public(f) for f in facts(token_data.tenant_id, token_data.email)]
-    return {"items": items, "count": len(items), "max_chars": FACT_MAX}
+    return _listing(token_data)
+
+
+@router.post("/api/me/ai-memory/read")
+def read_memory(token_data: TokenData = Depends(require_role(ROLES, partial_ok=True))):
+    """« Lire maintenant » (user, 2026-12-10): the account's new lines read by
+    the model at once, instead of at the next regular pass — the list, with
+    what each one changes. READS_PER_DAY an account; nothing new, no call."""
+    _writable(token_data)
+    tid, by = token_data.tenant_id, token_data.email
+    mine = {"tenant_id": tid, "by": by}
+    new = _db.copilot_memory.find_one({**mine, "$or": [{"rules_by": {"$ne": "ia"}}, {"ideas_by": {"$exists": False}}]}, {"_id": 1})
+    if new and _llm_ready():
+        day = NOW().date().isoformat()
+        st = _state(tid, by)
+        n = st.get("reads") if st.get("reads_day") == day else 0
+        if (n or 0) < READS_PER_DAY:
+            _db.copilot_memory_state.update_one({"tenant_id": tid, "by": by}, {"$set": {"reads_day": day, "reads": (n or 0) + 1}}, upsert=True)
+            out: Dict[str, Any] = {"failures": 0}
+            deadline = _mono() + 25.0
+            for job in (lambda: _rules_pass([PER_READ], deadline, out, mine), lambda: _ideas_pass([1], deadline, out, tid)):
+                try:
+                    job()
+                except Exception as exc:
+                    print(f"copilot_memory: read now failed ({exc})")
+    return _listing(token_data)
 
 
 @router.post("/api/me/ai-memory")
 def add_memory(body: FactIn, token_data: TokenData = Depends(require_role(ROLES, partial_ok=True))):
     _writable(token_data)
     t = _text(body)
-    doc = add(token_data.tenant_id, token_data.email, t, "vous")
+    store = _store_of(token_data, body.store)
+    doc = add(token_data.tenant_id, token_data.email, t, "vous", store=store)
+    names = _store_names(token_data.tenant_id)
+    shown = lambda f: {**_public(f), "store_name": names.get(f.get("store")) if len(names) > 1 else None}   # noqa: E731
     if doc is None:
-        same = next((f for f in facts(token_data.tenant_id, token_data.email) if _fold(f["text"]) == _fold(t)), None)
+        store = store or store_named(token_data.tenant_id, t)
+        same = next((f for f in facts(token_data.tenant_id, token_data.email)
+                     if _fold(f["text"]) == _fold(t) and f.get("store") == store), None)
         if same:
-            return {"item": _public(same), "already": True}
+            return {"item": shown(same), "already": True}
         raise HTTPException(status_code=400, detail="La mémoire de ce compte est pleine : supprimez un élément.")
-    return {"item": _public(doc)}
+    return {"item": shown(doc)}
 
 
 @router.patch("/api/me/ai-memory/{fid}")
@@ -728,9 +958,12 @@ def edit_memory(fid: str, body: FactIn, token_data: TokenData = Depends(require_
     t = _text(body)
     if _fold(t) != _fold(f.get("text")):
         forget(f)                                  # the old wording leaves what the model reads
+    _forget_ideas(f)
+    store = _store_of(token_data, body.store) if "store" in body.model_fields_set else f.get("store")
     _db.copilot_memory.update_one({"id": f["id"], "tenant_id": f["tenant_id"], "by": f["by"]},
-                                  {"$set": {"text": t, "updated_at": NOW(), "src_at": [],
-                                            "rules": rules_of(t), "rules_by": "regle"}})
+                                  {"$set": {"text": t, "updated_at": NOW(), "src_at": [], "store": store,
+                                            "rules": rules_of(t), "rules_by": "regle"},
+                                   "$unset": {"ideas_by": "", "ideas_tries": ""}})
     return {"item": _public(_mine(token_data, fid))}
 
 
@@ -739,5 +972,6 @@ def delete_memory(fid: str, token_data: TokenData = Depends(require_role(ROLES, 
     _writable(token_data)
     f = _mine(token_data, fid)
     forget(f)
+    _forget_ideas(f)
     _db.copilot_memory.delete_one({"id": f["id"], "tenant_id": f["tenant_id"], "by": f["by"]})
     return {"ok": True}
