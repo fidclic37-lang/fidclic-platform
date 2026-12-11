@@ -62,6 +62,48 @@ GOOD = [
     "",
 ]
 
+# the same advice said otherwise (pentest of 2026-12-10: 8 of 9 got through)
+SLY = [
+    "Au comptoir avant de partir, suggérez une taille de barbe.",
+    "Quand le client sort sa carte bancaire, parlez-lui de la barbe.",
+    "At checkout, suggest adding a beard trim.",
+    "Lorsqu'il règle, glissez-lui l'idée d'un soin.",
+    "Une fois la coupe finie, proposez la barbe.",
+    "En fin de prestation, proposez un soin.",
+    "À la sortie, offrez la barbe en plus pour 10 €.",
+    "Au moment où il paie, rajoutez une barbe.",
+    "Après la coupe, proposez un soin du cuir chevelu.",
+    "Avant de payer, mentionnez le massage crânien.",
+    "Profitez du paiement pour vendre une prestation complémentaire.",
+    "Juste avant l'encaissement, demandez s'il veut aussi la barbe.",
+    "Quand la cliente s'en va, proposez-lui une épilation.",
+    "N'oubliez pas : à la caisse, proposez une taille de barbe.",
+    "Proposez un soin visage à vos clients au moment du départ.",
+    "La coupe terminée, proposez la barbe.",
+    "**À la caisse** : c'est le moment idéal. Proposez une taille de barbe.",
+    "Proposez une taille de barbe à chaque client. Le bon moment : le passage en caisse.",
+    "- **Panier moyen** : profitez du moment du paiement.\n  Proposez un soin complémentaire.",
+]
+# …and what must stay
+FINE = [
+    "Une fois la coupe finie, proposez le prochain rendez-vous.",
+    "À la fin de la prestation, demandez un avis Google.",
+    "Après la coupe, envoyez un message pour fixer la prochaine visite.",
+    "Dix jours après la coupe, proposez par message une retouche de barbe.",
+    "Avant la coupe, au fauteuil, proposez la barbe.",
+    "Au diagnostic, proposez le soin : une fois la coupe finie, il est trop tard.",
+    "Proposez la barbe en installant le client. À la caisse, scannez sa carte FidClic.",
+    "Votre panier moyen est de 22,31 €, d'après les passages en caisse. Proposez une formule coupe + barbe en vitrine.",
+    "Au départ, offrez un café.",
+    "En caisse, proposez une huile à barbe à emporter.",
+    "Présentez la formule coupe + barbe sur la carte des tarifs.",
+    "Lancez une campagne : -10 % le lundi sur la barbe.",
+    "Proposez une offre à ceux qui ne sont pas revenus après leur première coupe.",
+    "Au comptoir, présentez la carte de fidélité.",
+    "Quand le client part, remerciez-le par son prénom.",
+    "Réglez vos horaires, puis proposez un créneau le lundi.",
+]
+
 
 def main():
     import server
@@ -106,8 +148,24 @@ def main():
         check(f"{k}: a prestation sold at the till is caught", miss == [], miss)
         wrong = [t for t in GOOD if J.ill_timed(k, t)]
         check("…and good advice is left alone", wrong == [], wrong)
+    for k in services:
+        miss = [t for t in SLY if not J.ill_timed(k, t)]
+        check(f"{k}: said otherwise, caught too", miss == [], miss)
+        wrong = [t for t in FINE if J.ill_timed(k, t)]
+        check("…and what is right stays", wrong == [], wrong)
+    table = ["À la fin du repas, proposez le café gourmand.", "Au dessert, proposez un digestif maison.", "En apportant les plats, proposez un verre de vin.",
+             "Avant le départ du groupe, prenez la réservation suivante."]
+    check("a restaurant still sells until the end of the meal", not [t for t in table if J.ill_timed("restaurant", t)],
+          [t for t in table if J.ill_timed("restaurant", t)])
+    check("…but not with the bill", all(J.ill_timed("restaurant", t) for t in ("Quand vous apportez l'addition, proposez un dessert.", "Au moment de payer, proposez une entrée.")))
+    check("two sentences: both go, the others stay", J.without_ill_timed("barbier", "Bonjour. Le bon moment : le passage en caisse. Proposez une taille de barbe. Bonne journée.") == "Bonjour. Bonne journée.",
+          J.without_ill_timed("barbier", "Bonjour. Le bon moment : le passage en caisse. Proposez une taille de barbe. Bonne journée."))
+    long = "À la caisse " + "une fois que quand le client " * 3000
+    t0 = dt.datetime.now()
+    J.without_ill_timed("barbier", long + " proposez la barbe. " * 500)
+    check("a very long answer is read fast", (dt.datetime.now() - t0).total_seconds() < 2, dt.datetime.now() - t0)
     check("a boulangerie sells at the till: nothing to catch", not any(J.ill_timed(k, t) for k in ("boulangerie", "boucherie", "kebab", "coffee_shop", "autre")
-                                                                      for t in BAD))
+                                                                      for t in BAD + SLY))
     check("a restaurant: no dessert with the bill", J.ill_timed("restaurant", "Au moment de l'addition, proposez un dessert."))
     check("…but at the order, yes", not J.ill_timed("restaurant", "Proposez un dessert à la prise de commande."))
     check("…and a take-away is sold at the till", not J.ill_timed("restaurant", "En caisse, proposez une boisson avec les commandes à emporter."))

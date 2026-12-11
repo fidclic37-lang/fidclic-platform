@@ -49,6 +49,7 @@ UPDATES
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import hmac
 import io
@@ -530,6 +531,14 @@ def derive_colors(card: Dict[str, Any]) -> Dict[str, str]:
 # ---------------------------------------------------------------------------
 # Images
 # ---------------------------------------------------------------------------
+def _trim(cache: Dict[Any, Any], limit: int) -> None:
+    """Keeps the `limit` most recent entries. Two downloads may trim the same
+    cache at once: the keys are copied in one go and a key already gone is
+    fine (`pop(next(iter(…)))` answered 500, load lab 2026-12-10)."""
+    for key in list(cache)[:max(0, len(cache) - limit)]:
+        cache.pop(key, None)
+
+
 _FETCHED: Dict[str, Tuple[float, bytes]] = {}
 _MISSED: Dict[str, float] = {}                    # links that failed, and when
 
@@ -557,12 +566,10 @@ def _fetch_image(src: Optional[str]) -> Optional[bytes]:
                     data = r.read()
             except Exception:
                 _MISSED[src] = time.time()
-                while len(_MISSED) > 64:
-                    _MISSED.pop(next(iter(_MISSED)))
+                _trim(_MISSED, 64)
                 return None
             _FETCHED[src] = (time.time(), data)
-            while len(_FETCHED) > 16:
-                _FETCHED.pop(next(iter(_FETCHED)))
+            _trim(_FETCHED, 16)
             return data
     except Exception:
         return None
@@ -886,11 +893,29 @@ def _drop(key: str, lock: threading.Lock) -> None:
             _BUILDING.pop(key, None)
 
 
+# Every read and write of _IMG_CACHE holds this (load lab 2026-12-09): two
+# downloads on one instance touched it at once — one moved a key to the end
+# while the other summed the sizes — and Wallet got a 500 « dictionary changed
+# size during iteration » (or a KeyError when the key was evicted in between).
+# Only dict work is done under it, never an image build.
+_IMG_LOCK = threading.Lock()
+
+
+def _hit(key: str) -> Any:
+    """The cached image, now the most recent — or None."""
+    with _IMG_LOCK:
+        out = _IMG_CACHE.pop(key, None)
+        if out is not None:
+            _IMG_CACHE[key] = out
+        return out
+
+
 def _remember(key: str, out: Any) -> None:
-    _IMG_CACHE[key] = out
-    while len(_IMG_CACHE) > 1 and (len(_IMG_CACHE) > _IMG_CACHE_MAX
-                                   or sum(_size(v) for v in _IMG_CACHE.values()) > _IMG_CACHE_BYTES):
-        _IMG_CACHE.pop(next(iter(_IMG_CACHE)))
+    with _IMG_LOCK:
+        _IMG_CACHE[key] = out
+        while len(_IMG_CACHE) > 1 and (len(_IMG_CACHE) > _IMG_CACHE_MAX
+                                       or sum(_size(v) for v in _IMG_CACHE.values()) > _IMG_CACHE_BYTES):
+            _IMG_CACHE.pop(next(iter(_IMG_CACHE)))
 
 
 def _cached(kind: str, parts: Tuple[Any, ...], make):
@@ -899,15 +924,15 @@ def _cached(kind: str, parts: Tuple[Any, ...], make):
         h.update(b"\x00")
         h.update(p if isinstance(p, (bytes, bytearray)) else repr(p).encode())
     key = h.hexdigest()
-    if key in _IMG_CACHE:
-        _IMG_CACHE[key] = _IMG_CACHE.pop(key)          # most recent last
-        return _IMG_CACHE[key]
+    out = _hit(key)
+    if out is not None:
+        return out
     lock = _mine(key)
     try:
         with lock:
-            if key in _IMG_CACHE:                      # built while we waited
-                _IMG_CACHE[key] = _IMG_CACHE.pop(key)
-                return _IMG_CACHE[key]
+            out = _hit(key)                            # built while we waited
+            if out is not None:
+                return out
             out = _shared_get(kind, key)
             if out is None:
                 out = make()
@@ -934,6 +959,18 @@ def compose_strip(raw: Optional[bytes], theme: Dict[str, str], stamps: int, thre
                   with_meter: bool, title: str = "", subtitle: str = "", shape: Optional[str] = None) -> Optional[bytes]:
     return _cached("strip", (raw or b"", sorted(theme.items()), stamps, threshold, with_meter, title, subtitle, shape),
                    lambda: _make_strip(raw, theme, stamps, threshold, with_meter, title, subtitle, shape))
+
+
+@functools.lru_cache(maxsize=4)
+def _sheen(width: int, height: int, size: int, angle: int) -> Any:
+    """The diagonal light of a card drawn without a photo, as a grey mask:
+    the same for every shop and every number of stamps, so turned once per
+    server (~70 ms each time before, load lab 2026-12-10). Read only: `point`
+    and `composite` make new pictures."""
+    from PIL import Image
+    diag = Image.linear_gradient("L").resize((size, size)).rotate(angle, resample=Image.BICUBIC)
+    return diag.crop(((diag.width - width) // 2, (diag.height - height) // 2,
+                      (diag.width + width) // 2, (diag.height + height) // 2))
 
 
 def _make_strip(raw: Optional[bytes], theme: Dict[str, str], stamps: int, threshold: int,
@@ -968,9 +1005,7 @@ def _make_strip(raw: Optional[bytes], theme: Dict[str, str], stamps: int, thresh
             return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
         img = Image.new("RGB", (STRIP_W, STRIP_H), surface)
         sheen = Image.new("RGB", (STRIP_W, STRIP_H), mix(surface, brand, 0.55))
-        diag = Image.linear_gradient("L").resize((STRIP_W * 2, STRIP_W * 2)).rotate(-35, resample=Image.BICUBIC)
-        diag = diag.crop(((diag.width - STRIP_W) // 2, (diag.height - STRIP_H) // 2,
-                          (diag.width + STRIP_W) // 2, (diag.height + STRIP_H) // 2))
+        diag = _sheen(STRIP_W, STRIP_H, STRIP_W * 2, -35)
         img = Image.composite(sheen, img, diag.point(lambda v: 255 - v))
         # a soft highlight where the sheen is strongest, then a touch of blur
         halo = Image.new("RGB", (STRIP_W, STRIP_H), mix(surface, brand, 0.85))
@@ -1105,9 +1140,7 @@ def _make_poster(raw: Optional[bytes], theme: Dict[str, str], scrim: bool = True
             return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
         img = Image.new("RGB", (POSTER_W, POSTER_H), surface)
         sheen = Image.new("RGB", (POSTER_W, POSTER_H), mix(surface, brand, 0.6))
-        diag = Image.linear_gradient("L").resize((POSTER_H * 2, POSTER_H * 2)).rotate(-30, resample=Image.BICUBIC)
-        diag = diag.crop(((diag.width - POSTER_W) // 2, (diag.height - POSTER_H) // 2,
-                          (diag.width + POSTER_W) // 2, (diag.height + POSTER_H) // 2))
+        diag = _sheen(POSTER_W, POSTER_H, POSTER_H * 2, -30)
         img = Image.composite(sheen, img, diag.point(lambda v: 255 - v)).filter(ImageFilter.GaussianBlur(18))
 
     if scrim:     # a Pass Designer design has Apple's own (« Assombrir le haut de l'image »)
@@ -2102,6 +2135,17 @@ def keep_jauge_under_qr(pg: Dict[str, Any], jauge: str, count: str, label: str, 
 # ---------------------------------------------------------------------------
 # Signing + bundling
 # ---------------------------------------------------------------------------
+@functools.lru_cache(maxsize=64)
+def _signer(cert_pem: bytes, key_pem: bytes, password: Optional[bytes]) -> Tuple[Any, Any]:
+    """(certificate, private key), opened once per server: opening an RSA key
+    checks it, ~60 ms — it was done again for every card (load lab 2026-12-10).
+    Kept by their exact content: a renewed certificate is another entry, and a
+    file that does not open is never kept."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    return x509.load_pem_x509_certificate(cert_pem), serialization.load_pem_private_key(key_pem, password=password)
+
+
 def _sign_manifest(manifest: bytes, pass_type: Optional[str] = None) -> bytes:
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -2113,12 +2157,10 @@ def _sign_manifest(manifest: bytes, pass_type: Optional[str] = None) -> bytes:
         ident = _WI.identity_for_type(pass_type)
         if not ident:
             raise HTTPException(status_code=503, detail="Le certificat Apple de ce commerce n'est pas disponible.")
-        cert = x509.load_pem_x509_certificate(ident["cert_pem"])
-        key = serialization.load_pem_private_key(ident["key_pem"], password=None)
+        cert, key = _signer(ident["cert_pem"], ident["key_pem"], None)
     else:
-        cert = x509.load_pem_x509_certificate(_b64_env("APPLE_PASS_CERT_B64"))
         pw = _env("APPLE_PASS_KEY_PASSWORD")
-        key = serialization.load_pem_private_key(_b64_env("APPLE_PASS_KEY_B64"), password=pw.encode() if pw else None)
+        cert, key = _signer(_b64_env("APPLE_PASS_CERT_B64"), _b64_env("APPLE_PASS_KEY_B64"), pw.encode() if pw else None)
     wwdr = x509.load_pem_x509_certificate(_b64_env("APPLE_WWDR_B64"))
     return (pkcs7.PKCS7SignatureBuilder()
             .set_data(manifest)
@@ -2990,8 +3032,7 @@ def _pkpass_cache_get(serial: str, key: str) -> Optional[bytes]:
 
 def _pkpass_cache_put(serial: str, key: str, data: bytes) -> None:
     _PKPASS_MEM[serial] = (key, data)
-    while len(_PKPASS_MEM) > 50:
-        _PKPASS_MEM.pop(next(iter(_PKPASS_MEM)))
+    _trim(_PKPASS_MEM, 50)
     if _db is None or len(data) > _SHARED_MAX:
         return
     try:

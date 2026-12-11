@@ -8,8 +8,8 @@ import { ownerAPI } from '../lib/api';
  * by the regular pass) or written here. Each account sees, edits and
  * deletes its own; phone numbers and e-mails are hidden by the server.
  * Under each line, what it changes (user, 2026-12-10): a line just written is
- * read by FidClic IA at once; a shop with several establishments can say
- * which one it is about.
+ * read by FidClic IA at once; a shop with several establishments is asked
+ * which one it is about — never guessed (user, 2026-12-10).
  * api/features/copilot_memory.py
  */
 const EFFECT = {
@@ -22,7 +22,7 @@ export default function AiMemoryList({ onCount, onChange }) {
   const [items, setItems] = useState(null);
   const [max, setMax] = useState(300);
   const [stores, setStores] = useState([]);
-  const [store, setStore] = useState('');            // the new line's establishment, '' for all
+  const [store, setStore] = useState('');            // the new line's establishment: '' not said, 'all', or its id
   const [draft, setDraft] = useState('');
   const [edit, setEdit] = useState(null);          // {id, text}
   const [busy, setBusy] = useState('');
@@ -38,11 +38,12 @@ export default function AiMemoryList({ onCount, onChange }) {
 
   const run = async (key, fn) => {
     setBusy(key); setErr('');
-    try { await fn(); await load(); onChange?.(); if (key !== 'del') readNow(); }
+    try { await fn(); await load(); onChange?.(); if (key !== 'del' && !key.startsWith('store-')) readNow(); }
     catch (e) { setErr(e?.response?.data?.detail || "L'enregistrement a échoué."); }
     finally { setBusy(''); }
   };
-  const add = (e) => { e.preventDefault(); if (draft.trim()) run('add', async () => { await ownerAPI.addAiMemory(draft.trim(), store); setDraft(''); }); };
+  const add = (e) => { e.preventDefault(); if (draft.trim()) run('add', async () => { await ownerAPI.addAiMemory(draft.trim(), store); setDraft(''); setStore(''); }); };
+  const choose = (id, s) => run(`store-${id}`, () => ownerAPI.chooseAiMemoryStore(id, s));
   const save = () => run(edit.id, async () => { await ownerAPI.editAiMemory(edit.id, edit.text.trim()); setEdit(null); });
 
   if (items === null) return <p className="flex items-center gap-2 text-[12.5px] text-[#64748B]"><Loader2 size={14} className="animate-spin" /> Chargement…</p>;
@@ -74,6 +75,19 @@ export default function AiMemoryList({ onCount, onChange }) {
                     <p className="text-[11px] text-[#64748B]">
                       {it.source === 'vous' ? 'Ajouté par vous' : 'Retenu dans le chat'}{it.store_name ? ` · ${it.store_name}` : ''}
                     </p>
+                    {it.ask_store && (
+                      <div className="mt-1.5 rounded-lg border border-[#FCD9A5] bg-[#FFF9EE] px-2.5 py-2" data-testid="ai-memory-ask-store">
+                        <p className="text-[12px] font-semibold text-[#92400E]">De quel établissement parle cette phrase ?</p>
+                        <div className="mt-1.5 flex flex-wrap gap-1.5">
+                          {[{ id: '', name: 'Tous' }, ...stores].map((s) => (
+                            <button key={s.id || 'all'} type="button" disabled={busy === `store-${it.id}`} onClick={() => choose(it.id, s.id)}
+                                    className="rounded-md border border-[#F1C27D] bg-white px-2 py-1 text-[11.5px] font-semibold text-[#92400E] hover:bg-[#FFF3DC] disabled:opacity-50">
+                              {s.name}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     <ul className="mt-1 flex flex-wrap gap-1" data-testid="ai-memory-effects">
                       {(it.effects || []).map((e) => {
                         const [tone, Icon] = EFFECT[e.kind] || EFFECT.plain;
@@ -108,7 +122,8 @@ export default function AiMemoryList({ onCount, onChange }) {
         {stores.length > 1 && (
           <select value={store} onChange={(e) => setStore(e.target.value)} aria-label="Établissement concerné"
                   className="max-w-[190px] rounded-lg border border-[#DCE3EE] bg-white px-2 py-2 text-[12.5px] text-[#334155] outline-none focus:border-[#2F6BFF]">
-            <option value="">Tous les établissements</option>
+            <option value="">Quel établissement ?</option>
+            <option value="all">Tous les établissements</option>
             {stores.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
         )}

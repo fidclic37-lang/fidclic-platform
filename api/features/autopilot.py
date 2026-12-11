@@ -280,15 +280,15 @@ def write(tid: str, key: str) -> Tuple[str, str, str]:
         if llm._force_complete is not None or llm.is_configured():
             user = (f"Commerce : {tenant.get('name') or 'un commerce'}. Objectif : {OBJECTIVES[key]}. "
                     f"{prompt_hints(tid)} {NO_PROMISE} {PB.prompt_context(play, PB.paris_month(), offer=False)}")
-            try:                                  # automatic work: the owner's « Ce que FidClic IA retient »
-                from features import copilot_memory as CM
-                said = CM.memory_block(tid, None)
-                user += ("\n" + said) if said else ""
-            except Exception as exc:
-                print(f"autopilot: memory unavailable ({exc})")
+            # automatic work: the owner's « Ce que FidClic IA retient »; nothing he wrote there lets it promise (NO_PROMISE)
+            user += "\n" + C.memory_brief(tid, None, "")[0]
+            from features import copilot_memory as CM
+            from services import said_guard as G
+            cons = CM.constraints(tid, None)
+            guard = G.checker("", "", cons)
             title, message = C._parse(llm.complete(C._SYSTEM, user, max_tokens=180, temperature=0.7,
-                                                         feature="autopilot", tenant_id=tid) or "")
-            if title and message and not PB.breaks_rules(play, f"{title} {message}") and not re.search(r"\d+\s?%|-\s?\d+\s?€|\boffert|\bgratuit|\bcadeau", (title + message).lower()):
+                                                         feature="autopilot", tenant_id=tid, check=guard) or "")
+            if title and message and not PB.breaks_rules(play, f"{title} {message}") and not guard(f"{title} {message}"):
                 return title, message, "ia"
     except Exception as exc:
         print(f"autopilot: IA unavailable ({exc})")

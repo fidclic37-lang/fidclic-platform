@@ -135,6 +135,7 @@ export default function CampagnesPage() {
         st.template = /^(client|produit|brain|ia|prc):/.test(key) ? key.split(':')[0] : key;
         // the idea's full key and the surface it was taken from (journal of ideas, 2026-10-29)
         st.recoKey = key; st.recoSurface = params.get('from') || null;
+        st.aiText = t.ai_written ? st.message : '';
         st.aiExampleId = t.ai_example_id || null;      // the learning log: what is sent from this prefill
         // a narrower audience is sent by id, never widened to everyone — even
         // when no client matches it today (then the wizard asks for a choice)

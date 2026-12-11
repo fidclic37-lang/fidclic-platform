@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { ownerAPI } from '../../lib/api';
 import { useResendCheck } from '../ResendCheck';
+import AiWritten from '../AiWritten';
 import ChipEditor from './ChipEditor';
 import PhonePreview from './PhonePreview';
 import {
@@ -290,8 +291,11 @@ export default function CampaignWizard({ initial, startStep = 1, page, onClose, 
   const generate = async () => {
     setBusy('ai'); setError('');
     try {
-      const { data: g } = await ownerAPI.campaignAiDraft({ objective: objective || s.title || meta.label, segment: 'all' });
-      set({ message: g.message.slice(0, MSG_MAX), title: s.title || g.title, ...(g.ai_example_id ? { aiExampleId: g.ai_example_id } : {}) });
+      const { data: g } = await ownerAPI.campaignAiDraft({ objective: objective || s.title || meta.label, segment: 'all', title: s.title.trim() || null,
+        // the offer set in step 1: the only one the IA may announce
+        offer: OFFERISH.includes(s.kind) && o.discount_type && o.discount_value ? { discount_type: o.discount_type, discount_value: Number(String(o.discount_value).replace(',', '.')) || 0 } : null });
+      const text = g.message.slice(0, MSG_MAX);
+      set({ message: text, aiText: text, title: s.title || g.title, ...(g.ai_example_id ? { aiExampleId: g.ai_example_id } : {}) });
     } catch (e) { setError(e?.response?.data?.detail || "L'assistant n'est pas disponible."); } finally { setBusy(''); }
   };
 
@@ -550,6 +554,7 @@ export default function CampaignWizard({ initial, startStep = 1, page, onClose, 
       <ChipEditor ref={editor} value={s.message} onChange={(v) => set({ message: v })} max={MSG_MAX}
                   placeholder="Bonjour {prénom} ! …" id="cg-message" />
       <p className="mt-1 text-right text-[12px] text-[#64748B]">{s.message.length}/{MSG_MAX}</p>
+      {s.aiText && s.aiText === s.message && <AiWritten />}
       <div className="relative">
         <button type="button" onClick={() => setEmoji((v) => !v)}
                 className="flex w-full items-center gap-2 rounded-xl border border-[#E2E8F0] px-4 py-3 text-[14px] text-[#0B1C3F] sm:w-1/2">
@@ -819,6 +824,7 @@ export default function CampaignWizard({ initial, startStep = 1, page, onClose, 
         </Row>
         <Row icon={MessageSquare} tone={['#EAF1FF', '#2F6BFF']} title="Message" onEdit={() => go(2)}>
           <p className="text-[14px] text-[#334155]">{s.message}</p>
+          {s.aiText && s.aiText === s.message && <AiWritten />}
         </Row>
         <Row icon={Users} tone={['#E3F6EC', '#059669']} title="Destinataires" onEdit={() => go(3)}>
           <p className="text-[14px] text-[#334155]">{preview?.label || '—'}{preview && !/^\d/.test(preview.label || '') ? ` (${nf(preview.count)} client${preview.count > 1 ? 's' : ''})` : ''}</p>

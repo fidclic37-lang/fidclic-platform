@@ -43,6 +43,7 @@ test('the card and the chat say the same thing, the button opens it', async ({ p
   expect((await request.put('/api/owner/customer-rules', { headers: H, data: rules })).ok()).toBeTruthy();
   restore = () => request.put('/api/owner/customer-rules', { headers: H, data: payload(saved) });
   const d = await (await request.get('/api/owner/copilot/page', { headers: H })).json();
+  console.log('DIAG', H['X-FidClic-Store'], JSON.stringify(d.recommendations.all.map((r) => [r.key, r.audience])), JSON.stringify((await (await request.get('/api/me/ai-memory', { headers: H })).json()).items), JSON.stringify(d.scope));
   const card = d.recommendations.all.find((r) => r.key === 'relance_inactifs');
   expect(card, 'the demo shop has inactive clients').toBeTruthy();
   const days = card.body.match(/plus de (\d+) jours/)[1];

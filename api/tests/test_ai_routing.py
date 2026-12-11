@@ -304,7 +304,7 @@ def main():
     check("a `read` that crashes never loses the answer", t == FR)
 
     reset(opus=EN)
-    db.tenants.update_one({"id": "t1"}, {"$set": {"ai_budget_eur": 0.01}})
+    db.tenants.update_one({"id": "t1"}, {"$set": {"ai_budget_eur": 0.05}})
     t = llm.complete("s", "u", feature="copilot", tenant_id="t1")
     check("the climb pays the same budget: refused when it cannot", t is None and asked == [OPUS], asked)
 

@@ -157,7 +157,6 @@ def main():
     check("…in « Pourquoi en premier ? » too", top["etudiants"]["why_rank"]["text"].startswith("Selon ce que vous avez dit"))
     http("POST", "/api/me/ai-memory", O, json={"text": "Je ne fais jamais de promo"})
     out = RR.rank("t", items, lambda i, _n: i["score"], now, by="o@t.fr")
-    sat = next(i for i in out if i["key"] == "offre_samedi")
     base_rank = [i["key"] for i in out]
     near = {"key": "proximite", "title": "Cibler 12 clients à moins de 2 km", "score": 5,
             "cta": {"kind": "template", "template": "offre_locale"}}
@@ -165,9 +164,8 @@ def main():
     got = next(i for i in RR.rank("t", items + [near], lambda i, _n: i["score"], now, by="m@t.fr") if i["key"] == "proximite")
     check("an idea known by its template (offre_locale) and its own key (proximite) both count",
           (got["why_rank"].get("selon") or "").endswith("« On vise les gens du quartier »"), got["why_rank"])
-    check("no promotions wanted: the Saturday offer goes below the advice it led",
-          base_rank.index("offre_samedi") > base_rank.index("relance_inactifs"), base_rank)
-    check("…and says why", sat["why_rank"].get("selon") == "Selon ce que vous avez dit : « Je ne fais jamais de promo »", sat["why_rank"])
+    check("« jamais de promo »: the Saturday offer is not shown any more (user, 2026-12-10)",
+          "offre_samedi" not in base_rank and "relance_inactifs" in base_rank, base_rank)
     check("no fact, no change: another shop's order is the estimate's", [i["key"] for i in RR.rank("x", items, lambda i, _n: i["score"], now, by="o@x.fr")][:2]
           == ["offre_jour", "affluence"])
     real = CM.constraints

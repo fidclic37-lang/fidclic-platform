@@ -94,7 +94,7 @@ def is_configured() -> bool:
 
 def complete(system: str, user: str, *, max_tokens: int = 400,
              temperature: float = 0.4, feature: Optional[str] = None,
-             tenant_id: Any = None, read: Any = None) -> Optional[str]:
+             tenant_id: Any = None, read: Any = None, check: Any = None) -> Optional[str]:
     """Return the model's text, or None if no provider answered (caller falls back).
 
     Every call goes through the AI meter (features/ai_meter): billed to the
@@ -104,16 +104,26 @@ def complete(system: str, user: str, *, max_tokens: int = 400,
 
     The job (`feature`) picks Claude's model; an answer that fails its checks
     goes once to the next model up, then None (features/ai_routing). `read(raw)`
-    picks the answer to check out of a wrapper; None: nothing to check."""
+    picks the answer to check out of a wrapper; None: nothing to check.
+    `check(text)` adds the caller's own checks, as codes (services/said_guard):
+    the stronger model is told what was wrong."""
     from features import ai_meter as AM, ai_routing as R
     feature = feature or (AM._ctx.get() or {}).get("feature")   # named by AM.scope(…)
 
-    def faults(txt: Optional[str]) -> list:
+    def own_faults(txt: Optional[str]) -> list:
         try:
-            return R.problems(feature, read(txt) if read else txt, system, user)
+            return list(check(read(txt) if read else txt) or []) if check else []
         except Exception as exc:               # noqa: BLE001 — a broken check never loses the answer
             logger.warning("AI checks failed: %s", exc)
             return []
+
+    def faults(txt: Optional[str]) -> list:
+        try:
+            found = R.problems(feature, read(txt) if read else txt, system, user)
+        except Exception as exc:               # noqa: BLE001
+            logger.warning("AI checks failed: %s", exc)
+            found = []
+        return found + own_faults(txt)
 
     model = R.model_for(feature)
     args = (system, user, max_tokens, temperature, feature, tenant_id)
@@ -124,6 +134,11 @@ def complete(system: str, user: str, *, max_tokens: int = 400,
     up = R.stronger(model)
     if up and (_force_complete is not None or _has_key("anthropic")):
         R.note(feature, "escalated", why)
+        wrong = own_faults(txt)
+        if wrong:
+            from services import said_guard as G
+            told = G.why(wrong)
+            args = (system, f"{user}\n\nTa première réponse a été refusée : {told}. Réécris-la sans cela." if told else user, *args[2:])
         txt = _ask(up, *args, climbing=True)
         if txt and not faults(txt):
             return txt
@@ -181,6 +196,9 @@ def _model_for(name: str) -> str:
 _EFFORT_MODELS = re.compile(r"^claude-(?:(?:opus|sonnet)-(?:4-[6-9]|5)|(?:fable|mythos)-|haiku-5)")
 
 
+THINKING_ROOM = 1024        # on top of an answer's own length: those models think first, inside max_tokens
+
+
 def anthropic_extras(model: str) -> dict:
     return {"output_config": {"effort": "low"}} if _EFFORT_MODELS.match((model or "").lower()) else {}
 
@@ -208,7 +226,7 @@ def _call(name: str, model: str, system: str, user: str, max_tokens: int,
     # every caller is unaffected.
     if name == "anthropic":
         body = {
-            "model": model, "max_tokens": max_tokens,
+            "model": model, "max_tokens": max_tokens + (THINKING_ROOM if anthropic_extras(model) else 0),
             "messages": [{"role": "user", "content": user}],
             **anthropic_extras(model),
         }
@@ -233,6 +251,11 @@ def _call(name: str, model: str, system: str, user: str, max_tokens: int,
             if err != "blocked":
                 logger.warning("LLM completion failed (%s): %s", name, err)
             return None, err
+        # cut short (2026-12-10: « Votre fauteuil vous att » shown as a message): no answer
+        if (name == "anthropic" and data.get("stop_reason") == "max_tokens") or (
+                name != "anthropic" and (data.get("choices") or [{}])[0].get("finish_reason") == "length"):
+            logger.warning("LLM %s / %s: answer cut at %s tokens", name, model, body["max_tokens"])
+            return None, "cut"
         return (reader(data) or "").strip() or None, None
     except Exception as exc:  # noqa: BLE001
         logger.exception("LLM completion failed (%s): %s", name, exc)
