@@ -27,6 +27,8 @@ async function asOwner(page, request) {
 }
 
 const RULE_DAYS = 8;
+const ASK = { relance_inactifs: 'Relancer mes clients inactifs', offre_jour: 'Augmenter mes ventes', proximite: 'Attirer les clients du quartier',
+  seconde_visite: 'Attirer les nouveaux clients', anniversaires: 'Souhaiter les anniversaires', a_risque: 'Retenir mes clients à risque' };
 const payload = (rules) => ({ rules: rules.map(({ id, key, name, icon, tone, conditions, description, enabled }) => ({
   id, key, name, icon, tone, conditions, description, enabled })) });
 let restore = null;
@@ -43,23 +45,23 @@ test('the card and the chat say the same thing, the button opens it', async ({ p
   expect((await request.put('/api/owner/customer-rules', { headers: H, data: rules })).ok()).toBeTruthy();
   restore = () => request.put('/api/owner/customer-rules', { headers: H, data: payload(saved) });
   const d = await (await request.get('/api/owner/copilot/page', { headers: H })).json();
-  console.log('DIAG', H['X-FidClic-Store'], JSON.stringify(d.recommendations.all.map((r) => [r.key, r.audience])), JSON.stringify((await (await request.get('/api/me/ai-memory', { headers: H })).json()).items), JSON.stringify(d.scope));
-  const card = d.recommendations.all.find((r) => r.key === 'relance_inactifs');
-  expect(card, 'the demo shop has inactive clients').toBeTruthy();
-  const days = card.body.match(/plus de (\d+) jours/)[1];
-  expect(days).toBe(String(RULE_DAYS));
+  // any campaign idea of the page: which ones are there depends on what the other tests did before (CI 2026-12-10)
+  const card = d.recommendations.all.find((r) => r.kind === 'campaign' && ASK[r.key]);
+  expect(card, `an idea of the page among ${d.recommendations.all.map((r) => r.key)}`).toBeTruthy();
+  if (card.key === 'relance_inactifs') expect(card.body).toContain(`plus de ${RULE_DAYS} jours`);
   await page.goto('/dashboard/ai-assistant');
-  await page.getByRole('button', { name: 'Relancer mes clients inactifs' }).click();
+  await page.getByPlaceholder('Posez votre question...').fill(ASK[card.key]);
+  await page.getByRole('button', { name: 'Envoyer' }).click();
   const answer = page.getByTestId('chat-answer').last();
-  await expect(answer).toContainText(`plus de ${days} jours`, SETTLE);
-  await expect(answer).toContainText(`${card.audience} clients`);
+  await expect(answer).toContainText(card.body.slice(1), SETTLE);
+  await expect(answer).toContainText(`${card.audience} client`);
   for (const m of card.metrics) await expect(answer).toContainText(m.label);
   await expect(answer.locator('li').filter({ hasText: 'Quand' })).toHaveCount(1);
-  const step = (d.plan.steps || []).find((s) => s.key === 'relance_inactifs');
+  const step = (d.plan.steps || []).find((s) => s.key === card.key);
   if (step && ["Aujourd'hui", 'Demain'].includes(step.when)) await expect(answer).toContainText(step.when.toLowerCase());
   const said = (await answer.locator('li').filter({ hasText: 'Message' }).innerText()).match(/« (.*) »/s)[1];
   await answer.screenshot({ path: 'test-results/same-idea.png' });
-  await page.getByRole('button', { name: 'Lancer la campagne' }).last().click();
+  await page.getByRole('button', { name: card.cta.label }).last().click();
   await expect(page).toHaveURL(/campaigns/, SETTLE);
   const [title, message] = said.split(' — ');
   await expect.poll(async () => page.evaluate(() => [...document.querySelectorAll('input,textarea')].map((x) => x.value).join('\n') + document.body.innerText), SETTLE)

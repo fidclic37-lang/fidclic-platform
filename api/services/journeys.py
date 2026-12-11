@@ -26,6 +26,8 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional
 
+from services import activities as A
+
 
 def _j(choix: str, plus: str, jamais: str, gestes: List[str], panier: Optional[str], late: Any = False) -> Dict[str, Any]:
     return {"choix": choix, "plus": plus, "jamais": jamais, "gestes": gestes, "panier": panier, "late": late}
@@ -367,43 +369,122 @@ def brief(key: Optional[str], advice: bool = False) -> str:
 # ---------------------------------------------------------------------------
 # What was written, checked: something more sold once the client has finished
 # ---------------------------------------------------------------------------
-_TILL = re.compile(r"\b(en|a la|au moment du passage en|passage en|passe en|lors du passage en) caisse\b|\b(a|de) l'?\s?encaissement|"
-                   r"\bau (moment (de payer|de regler|du paiement|du reglement|de l'?\s?addition)|paiement|reglement)\b|"
-                   r"\blors du (paiement|reglement)\b|\bavec l'?\s?addition\b|\ba l'?\s?addition\b|"
-                   r"\bquand (il|elle|on|le client|la cliente|vos clients|les clients) (paie|paient|regle|reglent|payent)\b")
-_OFFER = re.compile(r"\b(propos(ez|er|ant|e|ent)|sugger(ez|er|ant|e)|ajout(ez|er|ant)|recommand(ez|er|ant)|vend(ez|re)|incit(ez|er)|pouss(ez|er))\b")
+# The client pays: too late in every trade that is checked.
+_TILL = re.compile(r"\bcaiss(e|ier|iere)\b|\bencaiss\w+\b(?! (plus|moins|mieux))|\b(s'apprete|pret|prete|prets) a (payer|regler)\b|\b(sort|sortir) (son|sa) (portefeuille|carte)\b|\bcarte (bancaire|bleue)\b|\b(tpe|terminal de paiement)\b|\b(checkout|check-out|till|cash register)\b|"
+                   r"\b(a|avec) l'\s?addition\b|\b(apport|demand|present|regl)\w* l'\s?addition\b|\bau (paiement|reglement)\b|"
+                   r"\b(moment|lors|pendant|avant|apres|profit\w+)\s+(de |du |d'|le |la |l')*(pay(er|ment)|paiement|regl(er|ement)|addition)\b|"
+                   r"\b(au moment ou|quand|lorsqu[e']|des qu[e']|une fois qu[e']|pendant qu[e']|avant qu[e'])\s?(\S+ ){1,4}(paie|paient|paye|payent|regle|reglent)\b|"
+                   r"\b(when|as) (\S+ ){1,3}(pay|pays|paying)\b")
+# The client leaves, or the work is done: too late where it is done on the client (a cut, a treatment).
+_WORK = r"(coupe|coupes|coiffure|brushing|prestation|prestations|soin|soins|seance|service|massage|pose|epilation|manucure|visite|rendez-vous|rdv)"
+_DONE = re.compile(r"\braccompagn\w+|\b(s'apprete|pret|prete|prets) a (partir|sortir)\b|\b(moment|avant) de conclure\b|\b(avant de|en|sur le point de|en train de) (?:le |la |les )?(?:laisser )?(partir|partant|repartir|repartant|sortir|sortant)\b|\ba(u moment du|u|vant (le|son|leur)) depart\b|"
+                   r"\ba la sortie\b|\b(quand|lorsqu[e']|des qu[e']|avant qu[e'])\s?(\S+ ){1,4}(part|partent|parte|s'en va|s'en vont|sort|sortent|se leve|quitte)\b|"
+                   rf"\b(en|a la) fin (de |du |d'une |d'un |de la |de l'|de sa |de son |chaque |votre |la )+{_WORK}\b|"
+                   rf"\b{_WORK} (une fois )?(est )?(finie?s?|terminee?s?|achevee?s?|faite?s?)\b|\b(fini|termine)e? (la |le |sa |son |une )?{_WORK}\b|"
+                   rf"\bapres (la |le |sa |son |leur |chaque |une |un )(premiere |premier )?{_WORK}\b|\bune fois (coiffe|termine|fini|masse|epile)e?s?\b")
+# The client can still say yes.
+_EARLY = re.compile(r"\bau fauteuil\b|\bdiagnostic\b|\bavant (la|le|de commencer|meme|chaque|sa|son|leur) ?(coupe|prestation|soin|seance|massage|pose|visite|shamp\w+|venue)?\b(?! (depart|paiement|reglement))|"
+                    r"\b(a|lors de|pendant) l'\s?(accueil|arrivee|installation|appel)\b|\ben (installant|arrivant|reservant|accueillant|vitrine|ligne)\b|\b(a|lors de) la (reservation|commande|prise)\b|"
+                    r"\baffich\w+|\bpendant (la|le) (coupe|soin|massage|prestation)\b")
+_OFFER = re.compile(r"\b(re)?propos(ez|er|ant|e|ent|ons)\b|\bsugger(ez|er|ant|e|ent)\b|\b(r)?ajout(ez|er|ant|e)\b|\brecommand(ez|er|ant|e)\b|\bvend(ez|re|ant)\b|"
+                    r"\bincit(ez|er)\b|\bpouss(ez|er)\b|\b(suggest|offer|upsell|propose|recommend)\b|\bvente (additionnelle|complementaire)\b")
+# said with the right moment too: « … : proposez-la au diagnostic »
+_THEN = re.compile(r"\b(au diagnostic|au fauteuil|a l'accueil|a l'arrivee|a la reservation|a la commande)\b")
+# a weaker verb: an offer when it speaks of something sold
+_HINT = re.compile(r"\b(offr|parl|gliss|mentionn|evoqu|present|demand|rappel|conseill)(ez|er|ant|e)\b|\bmett(ez|re) en avant\b|\bpens(ez|er) a\b")
+_SERVICE = re.compile(r"prestation|service|barbe|beard|coloration|balayage|meches|brushing|gommage|modelage|\bsoins?\b|massage|epilation|manucure|nail art|"
+                      r"dessert|boisson|digestif|cafe gourmand|entree|formule|supplement|complementaire|en plus\b|additionnel|option|\badd-on")
 # said rightly (« pas à la caisse »), or something that does belong at the till
-_RIGHT = re.compile(r"\b(pas|jamais|trop tard|plutot qu|et non)\b")
-_FITS = re.compile(r"carte|rendez[\s-]?vous|\brdv\b|reserv|prochaine (visite|fois|coupe|seance)|revenir|parrain|\bavis\b|presentation|presente|"
-                   r"scann|emporter|livraison|fidelite|notification|inscri")
+_IDIOM = re.compile(r"\bn'(oublie|hesite)\w* (pas|jamais)\b|\bne (rate|manque|laisse)\w* (pas|jamais)\b|\bpas (seulement|uniquement)\b")
+_RIGHT = re.compile(r"\b(pas|jamais|trop tard|plutot qu|et non|not|never)\b")
+_FITS = re.compile(r"\bcartes?\b(?! (des|bancaire|bleue))|rendez[\s-]?vous|\brdv\b|reserv|prochaine? (visite|fois|coupe|seance|soin|creneau)|\bsuivante?\b|revenir|revenus|parrain|\bavis\b|"
+                   r"presentation|scann|emporter|livraison|fidelite|notification|inscri")
+# said to the client later, at home
+_LATER = re.compile(r"\b(messages?|sms|e-?mails?|campagnes?|relances?)\b|\b(jours?|semaines?|mois) (apres|plus tard)\b|\blendemain\b")
 _RESALE = re.compile(r"\bproduits?\b|shampo|\bhuile|\bcire\b|\bgel\b|baume|vernis|creme|spray")
-_SERVICE = re.compile(r"prestation|service|barbe|coloration|\bsoins? (profond|du visage|complet)|massage|epilation")
+# the till as where a figure comes from
+_DATA = re.compile(r"\b(d'apres|selon|enregistr\w+|compt\w+|mesur\w+|affiche) (\S+ ){0,4}(caisse|encaiss\w+)")
+_DONE_SECTORS = {"salon", "spa"}
 
 
 def _plain(text: str) -> str:
-    t = unicodedata.normalize("NFKD", text.lower().replace("’", "'"))
-    return "".join(c for c in t if not unicodedata.combining(c))
+    t = unicodedata.normalize("NFKD", text.lower().replace("’", "'").replace("*", ""))
+    return re.sub(r"\s+", " ", "".join(c for c in t if not unicodedata.combining(c)))
 
 
 def _sentences(text: str) -> List[str]:
     return [s for s in re.split(r"(?<=[.!?;])\s+|\n+", text) if s.strip()]
 
 
-def _wrong(sentence: str, late: Any) -> bool:
-    s = _plain(sentence)
-    if not (_TILL.search(s) and _OFFER.search(s)) or _RIGHT.search(s) or _FITS.search(s):
-        return False
-    if _RESALE.search(s) and not _SERVICE.search(s):
+def _checked(key: Optional[str]):
+    """(what is sold too late, whether « the work is done » is too late too), or None."""
+    late = _get(key)["late"]
+    if not late:
+        return None
+    return late, (A.BY_KEY.get(key or "") or {}).get("sector") in _DONE_SECTORS
+
+
+def _moment(s: str, done: bool) -> bool:
+    """Whether the sentence speaks of a moment that is too late."""
+    if _TILL.search(_DATA.sub(" ", s)):
+        return True
+    return done and bool(_DONE.search(s)) and not _LATER.search(s)
+
+
+def _sold(s: str) -> bool:
+    return bool(_OFFER.search(s) or (_HINT.search(s) and _SERVICE.search(s)))
+
+
+def _excused(s: str) -> bool:
+    if _RIGHT.search(_IDIOM.sub(" ", s)) or _THEN.search(s) or _FITS.search(re.sub(r"\bfin (de|du) (rendez-vous|rdv)", "", s)):
+        return True
+    return bool(_RESALE.search(s)) and not _SERVICE.search(s)
+
+
+def _wrong(sentence: str, how) -> bool:
+    late, done = how
+    s = _plain(sentence)[:2000]
+    if not (_moment(s, done) and _sold(s)) or _excused(s):
         return False
     return True if late is True else bool(late.search(s))
 
 
+def _wrong_ones(sentences: List[str], how) -> set:
+    """The sentences to take off. An advice in two sentences (« Au paiement,
+    c'est le moment. Proposez une barbe. ») goes with both."""
+    late, done = how
+    out = {i for i, x in enumerate(sentences) if _wrong(x, how)}
+    plain = [_plain(x)[:2000] for x in sentences]
+    for i in range(len(plain) - 1):
+        one, two = plain[i], plain[i + 1]
+        if {i, i + 1} & out or _moment(one, done) == _moment(two, done):
+            continue
+        when, what = (one, two) if _moment(one, done) else (two, one)
+        if _sold(when) or not (_OFFER.search(what) and _SERVICE.search(what)) or _EARLY.search(what):
+            continue
+        if _excused(one) or _excused(two) or _LATER.search(what) or (late is not True and not late.search(what)):
+            continue
+        out |= {i, i + 1}
+    return out
+
+
+def _blocks(text: str) -> List[Dict[str, Any]]:
+    """An idea of a list = its line and those that follow it."""
+    blocks: List[Dict[str, Any]] = []
+    for line in text.split("\n"):
+        if blocks and blocks[-1]["item"] and line.strip() and not _ITEM.match(line):
+            blocks[-1]["lines"].append(line)
+        else:
+            blocks.append({"item": bool(_ITEM.match(line)), "lines": [line]})
+    return blocks
+
+
 def ill_timed(key: Optional[str], text: Optional[str]) -> Optional[str]:
     """Why this advice comes too late in this trade, else None."""
-    j = _get(key)
-    if not j["late"] or not text:
+    how = _checked(key)
+    if not how or not text:
         return None
-    return j["jamais"] if any(_wrong(s, j["late"]) for s in _sentences(str(text))) else None
+    return _get(key)["jamais"] if any(_wrong_ones(_sentences("\n".join(b["lines"])), how) for b in _blocks(str(text))) else None
 
 
 _ITEM = re.compile(r"^\s*(?:[-•*]\s|\*\*|\d+[.)]\s)")
@@ -414,19 +495,15 @@ def without_ill_timed(key: Optional[str], text: Optional[str]) -> str:
     whole, a paragraph only loses its sentence."""
     if not ill_timed(key, text):
         return text or ""
-    late, blocks = _get(key)["late"], []
-    for line in str(text).split("\n"):                # an idea = its line and those that follow it
-        if blocks and blocks[-1]["item"] and line.strip() and not _ITEM.match(line):
-            blocks[-1]["lines"].append(line)
-        else:
-            blocks.append({"item": bool(_ITEM.match(line)), "lines": [line]})
-    out = []
-    for b in blocks:
+    how, out = _checked(key), []
+    for b in _blocks(str(text)):
         body = "\n".join(b["lines"])
-        if not any(_wrong(s, late) for s in _sentences(body)):
+        sentences = _sentences(body)
+        wrong = _wrong_ones(sentences, how)
+        if not wrong:
             out.append(body)
         elif not b["item"]:
-            kept = " ".join(s for s in _sentences(body) if not _wrong(s, late))
+            kept = " ".join(x for i, x in enumerate(sentences) if i not in wrong)
             if kept:
                 out.append(kept)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()

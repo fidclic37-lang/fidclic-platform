@@ -1242,11 +1242,16 @@ def template_body(key: str, day: Optional[int] = None, request: Request = None,
     out = _template_body(key, day, request, source, token_data, scope)
     if not isinstance(out, dict) or key.startswith("produit:"):      # « Créer une offre » on a product: he asks for one
         return out
+    return _as_said(out, token_data.tenant_id, getattr(token_data, "email", None), scope.ids)
+
+
+def _as_said(out: Dict[str, Any], tid: str, email: Optional[str], ids: Any) -> Dict[str, Any]:
+    """A message in what the owner said: « jamais de promo », no offer in it."""
     try:
         from features import copilot_memory as CM
         from services import said_guard as G
         if G.offers(f"{out.get('title')} {out.get('message')}"):
-            cons = CM.constraints(token_data.tenant_id, getattr(token_data, "email", None), scope.ids)
+            cons = CM.constraints(tid, email, ids)
             if "offres" in cons["avoid"]:
                 out = {**out, "title": "👋 On vous attend",
                        "message": "Cela nous ferait plaisir de vous revoir : passez nous voir, sur présentation de votre carte."}
@@ -1409,6 +1414,7 @@ def words_of(shop: "Shop", cta: Optional[Dict[str, Any]]) -> Optional[Dict[str, 
     if not spec:
         return None
     spec = {**spec, **_day_words(shop, key, (cta or {}).get("day"))}
+    spec = _as_said(spec, shop.tid, getattr(shop, "viewer", None), shop.scope.ids if shop.scope is not None else None)
     return {"title": spec["title"], "message": spec["message"]}
 
 

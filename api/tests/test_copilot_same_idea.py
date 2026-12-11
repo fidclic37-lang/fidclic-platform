@@ -82,7 +82,11 @@ def main():
 
     def fake(system, user, **kw):
         seen.append(user)
-        return script.pop(0) if script else json.dumps({"reponse": "fin"})
+        out = script.pop(0) if script else json.dumps({"reponse": "fin"})
+        if kw.get("check"):                              # as services/llm does: refused by its checks, None
+            txt = kw["read"](out) if kw.get("read") else out
+            return None if txt and kw["check"](txt) else out
+        return out
     real, llm.complete = llm.complete, fake
     say = lambda t: json.dumps({"reponse": t}, ensure_ascii=False)                                         # noqa: E731
 
@@ -135,6 +139,31 @@ def main():
     r = ask("Relancer mes clients inactifs")
     check("a day gone by is today, not a past date", "aujourd'hui" in r["reply"].lower(), r["reply"])
 
+    print("\nLe même message que le bouton, toujours")
+    from features import copilot_memory as CM
+    CM.add("u", "o@u.fr", "Je ne fais jamais de promo", "chat")
+    r = ask("Relancer mes clients inactifs", t="u")
+    want = I.template_body("relance_inactifs", None, None, None, T("u"), scope=S.resolve(T("u"), None))
+    check("« jamais de promo »: the chat shows the button's words", want["message"] in r["reply"] and want["title"] in r["reply"], (want, r["reply"]))
+    sh = I.Shop("u", C._now(), S.resolve(T("u"), None))
+    sh.viewer = "o@u.fr"
+    diff = [k for k in I._templates(sh.food, sh.play) if (w := I.words_of(sh, {"template": k})) and (b := I.template_body(k, None, None, None, T("u"), scope=sh.scope))
+            and (w["title"], w["message"]) != (b["title"], b["message"])]
+    check("…for every message of the page", diff == [], diff)
+    said = [k for k in I._templates(sh.food, sh.play) if (I.words_of(sh, {"template": k}) or {}).get("title") == "👋 On vous attend"]
+    check("…and some were really rewritten", said, said)
+    for coll in db.list_collection_names():
+        if "memor" in coll:
+            db[coll].delete_many({"tenant_id": "u"})
+    db.campaigns.insert_one({"id": "used", "tenant_id": "u", "template": "relance_inactifs", "status": "sent", "sent_at": now - dt.timedelta(days=3)})
+    r = ask("Relancer mes clients inactifs", t="u")
+    sent = (now - dt.timedelta(days=3)).astimezone(C.PARIS).strftime("%d/%m")
+    check("sent three days ago: said, not « aujourd'hui »", f"déjà envoyée le {sent}" in r["reply"] and "aujourd'hui" not in r["reply"], r["reply"])
+    db.campaigns.update_one({"id": "used"}, {"$set": {"status": "scheduled", "sent_at": None, "scheduled_for": now + dt.timedelta(days=2)}})
+    r = ask("Relancer mes clients inactifs", t="u")
+    check("scheduled: said too", "déjà programmée le" in r["reply"], r["reply"])
+    db.campaigns.delete_many({"tenant_id": "u"})
+
     print("\nUne demande à elle : l'IA, avec la même fiche")
     for q in ("Relance mes inactifs avec -20 % mardi", "Pourquoi relancer mes inactifs ?", "Relance mes inactifs et propose une idée pour samedi",
               "Comment relancer mes clients inactifs sans faire de remise ?"):
@@ -146,6 +175,11 @@ def main():
     r = ask("Les clients sans visite depuis 60 jours ?", say(f"{card['audience']} clients inactifs depuis plus de 60 jours."))
     check("…not when the owner asked for that number", "60 jours" in r["reply"], r["reply"])
     check("the model is told to keep the sheet", "même idée" in C._SYSTEM and "quand" in C._SYSTEM)
+
+    print("\nRéécrite, la réponse garde les règles")
+    ask("Que faire cette semaine ?", say("À la caisse, proposez une barbe."), say("Écrivez « Samedi, -50 % sur tout ! » à vos clients."))
+    r = ask("Une idée pour écrire à mes clients ?", say("À la caisse, proposez une barbe."), say("Écrivez « Samedi seulement, venez profiter de -50 % sur toutes nos coupes ! » à vos clients."))
+    check("the second answer cannot invent an offer either", "-50" not in r["reply"], r["reply"])
 
     print("\nQui peut la lire")
     real_pages = C._open_pages
