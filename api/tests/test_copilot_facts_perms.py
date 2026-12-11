@@ -28,7 +28,7 @@ for _k in ("ANTHROPIC_API_KEY", "LLM_PROVIDER", "LLM_MODEL", "GROQ_API_KEY", "NV
 passed = failed = 0
 ANALYTICS = {"visites_30j", "evolution_visites_pct", "ca_30j_eur", "evolution_ca_pct", "panier_moyen_eur",
              "meilleur_jour", "meilleur_jour_ecart_pct", "prevision_affluence"}
-CLIENTS = {"clients_total", "clients_inactifs_30j", "clients_a_risque", "anniversaires_7j", "nouveaux_une_visite"}
+CLIENTS = {"clients_total", "clients_inactifs", "clients_a_risque", "anniversaires_7j", "nouveaux_une_visite"}
 
 
 def check(label, cond, show=None):
@@ -94,7 +94,7 @@ def main():
     print("Le propriétaire : rien ne change")
     f, r = facts_for(OWNER)
     check("every figure is there", ANALYTICS <= set(f) and CLIENTS <= set(f) and "produit_star" in f, sorted(f or {}))
-    check("the idea he names is there too (2026-12-09: only then)", "recommandations" in facts_for(OWNER, "Relancer mes clients inactifs")[0])
+    check("the idea he names is there too (2026-12-09: only then)", "recommandations" in facts_for(OWNER, "Comment relancer mes clients inactifs ?")[0])
     check("nothing is said to be locked", "acces_limite" not in f)
     owner_ca = f["ca_30j_eur"]
     check("the demo shop has revenue (else this file proves nothing)", owner_ca > 100, owner_ca)
@@ -104,7 +104,7 @@ def main():
     f, r = facts_for(NO_CA)
     check("no visits, revenue, basket, best day, forecast", not (ANALYTICS & set(f)), sorted(f))
     check("no star product", "produit_star" not in f)
-    check("no recommendations, even asked for", "recommandations" not in facts_for(NO_CA, "Relancer mes clients inactifs")[0])
+    check("no recommendations, even asked for", "recommandations" not in facts_for(NO_CA, "Comment relancer mes clients inactifs ?")[0])
     check("no figure of a period he asked for", "periode_demandee" not in facts_for(NO_CA, "Mes chiffres de la semaine dernière ?")[0])
     check("clients stay: the Clients page is his", CLIENTS <= set(f))
     check("the model is told what is locked, so it says so", {"Analyses", "Insights", "Catalogue produits"} <= set(f.get("acces_limite") or []), f.get("acces_limite"))
@@ -134,7 +134,7 @@ def main():
     f, _ = facts_for(h)
     check("Campagnes off: no recent campaigns", "campagnes_recentes" not in f and "Campagnes" in f["acces_limite"], sorted(f))
     h = manager("a4@gs-salon.test", ["b1", "b2"], insights="none")
-    f, _ = facts_for(h, "Relancer mes clients inactifs")
+    f, _ = facts_for(h, "Comment relancer mes clients inactifs ?")
     check("Insights off only: figures yes, recommendations no", "recommandations" not in f and ANALYTICS <= set(f))
     h = manager("a5@gs-salon.test", ["b1", "b2"], catalogue="none")
     check("Catalogue off, Analyses on: the star product stays, like the tool", "produit_star" in facts_for(h)[0])

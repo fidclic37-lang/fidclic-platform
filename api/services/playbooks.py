@@ -41,6 +41,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from services import activities as A
+from services import journeys as J
 
 # ---------------------------------------------------------------------------
 # The figures — each one read at its source (research of 2026-10-28)
@@ -128,10 +129,10 @@ def _idea(key, months, title, body, image, template, *, fact=None, replaces=None
 # ---------------------------------------------------------------------------
 PRODUITS, PRESTATIONS = ("produit", "produits"), ("prestation", "prestations")
 
-REBOOK = _opp("rdv_en_caisse", "fidelisation", "Proposez le prochain rendez-vous en caisse",
-              "Au moment de payer, proposez de réserver la prochaine visite au bon rythme : c'est le "
-              "geste qui fait revenir sans relance.", "fidelite", to="/dashboard/automations",
-              label="Voir les automatisations")
+REBOOK = _opp("rdv_en_caisse", "fidelisation", "Fixez la prochaine visite avant le départ",
+              "Pendant la finition, dites quand revenir (« dans trois semaines, ce sera parfait ») et notez le "
+              "rendez-vous si vous en prenez. Sans rendez-vous, un message automatique fait le rappel.", "fidelite",
+              to="/dashboard/automations", label="Voir les automatisations")
 
 FAMILIES: Dict[str, Dict[str, Any]] = {
     "bakery": {"food": True, "drinks": False, "meals": False, "items": PRODUITS, "emoji": "🥐",
@@ -262,7 +263,12 @@ NOEL_COMMANDES = lambda k, img="fetes": _idea(  # noqa: E731
     replaces="fetes")
 
 ACTIVITIES: Dict[str, Dict[str, Any]] = {
-    "boulangerie": {},
+    "boulangerie": {"levers": [
+        _opp("commande_gateau", "ventes", "Prenez les commandes du week-end",
+             "Un gâteau du dimanche se décide le jeudi ou le vendredi : rappelez qu'on peut le commander.",
+             "panier", template=_t("commande_gateau", "🥐 Le dessert du dimanche",
+                                 "Tarte, entremets, brioche : commandez avant samedi midi, on vous le garde.")),
+    ]},
     "patisserie": {"offer": "1 pâtisserie offerte", "emoji": "🍰", "levers": [
         _opp("gateaux_commande", "ventes", "Prenez les gâteaux sur commande",
              "Anniversaires, baptêmes, fêtes : rappelez que vous faites les gâteaux sur commande.", "panier",
@@ -295,7 +301,12 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
              template=_t("coffrets_entreprise", "🎁 Coffrets pour vos équipes",
                          "Cadeaux clients ou salariés : demandez nos coffrets de fin d'année en boutique.")),
     ]},
-    "cafe": {},
+    "cafe": {"levers": [
+        _opp("pause_calme", "ventes", "Remplissez le milieu d'après-midi",
+             "Vos habitués du matin ne pensent pas à vous à 15 h : une pause gourmande leur en donne l'idée.",
+             "heures_creuses", template=_t("pause_calme", "☕ La pause de l'après-midi",
+                                 "Un café et une douceur entre 14 h et 17 h : on vous garde une place.")),
+    ]},
     "coffee_shop": {"levers": [
         _opp("boisson_saison", "ventes", "Lancez une boisson de saison",
              "Une boisson du moment, renouvelée à chaque saison, donne une raison de revenir la goûter.",
@@ -315,6 +326,10 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
                          "Nouveau cette semaine : notre jus de saison, préparé avec des fruits du moment.")),
     ]},
     "glacier": {"offer": "1 boule offerte", "emoji": "🍦", "levers": [
+        _opp("soleil", "ventes", "Écrivez les jours de grand soleil",
+             "Une glace se décide dans l'heure : un message en début d'après-midi, quand il fait beau.",
+             "offre_moment", template=_t("soleil", "🍦 Il fait beau, non ?",
+                                 "Le soleil est là, nos glaces aussi : on vous attend cet après-midi !")),
         _idea("saison_glaces", [4, 5, 6], "Ouverture de la saison",
               "Les premiers beaux jours : prévenez vos fidèles que la saison reprend.", "ete",
               _t("saison_glaces", "🍦 La saison des glaces est ouverte",
@@ -324,7 +339,12 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
              "offre_moment", template=_t("parfum_mois", "🍦 Le parfum du mois",
                                          "Nouveau ce mois-ci : notre parfum éphémère. Venez le goûter !")),
     ]},
-    "bar": {},
+    "bar": {"levers": [
+        _opp("soir_calme_bar", "ventes", "Donnez une raison de venir le soir calme",
+             "Un quiz, un concert ou un tournoi le soir le plus vide : annoncez-le deux jours avant à vos habitués.",
+             "heures_creuses", template=_t("soir_calme_bar", "🎯 Ce soir, on joue",
+                                 "Quiz ou tournoi ce soir : venez à plusieurs, on vous garde une table.")),
+    ]},
     "bar_tabac": {"offer": "1 café offert", "rules": ["tabac"], "levers": [
         _opp("cafe_matin", "fidelisation", "Récompensez le café du matin",
              "Les habitués passent chaque jour : récompensez le café et la presse, jamais le tabac "
@@ -342,8 +362,18 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
              template=_t("cocktail_mois", "🍹 La création du mois",
                          "Nouveau ce mois-ci : la création de notre barman. Venez la découvrir !")),
     ]},
-    "pub": {},
-    "restaurant": {},
+    "pub": {"levers": [
+        _opp("soir_de_match", "acquisition", "Faites réserver les soirs de match",
+             "Les groupes choisissent leur pub avant le coup d'envoi : envoyez le programme deux jours avant.",
+             "proximite", template=_t("soir_de_match", "⚽ Le match, c'est ici",
+                                 "Réservez votre table devant l'écran pour le prochain match. Venez à plusieurs !")),
+    ]},
+    "restaurant": {"levers": [
+        _opp("table_calme", "ventes", "Invitez vos habitués le soir le plus calme",
+             "Ils ont déjà leur table préférée : un message à 17 h pour le soir même les décide.",
+             "heures_creuses", template=_t("table_calme", "🍽️ Et si vous dîniez ici ce soir ?",
+                                 "On vous garde une table ce soir : appelez-nous ou passez directement.")),
+    ]},
     "brasserie": {"levers": [
         _opp("plat_du_jour", "ventes", "Annoncez le plat du jour",
              "Vos habitués du midi choisissent le matin : un message avec le plat du jour les décide.", "menu",
@@ -388,14 +418,27 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
              template=_t("plats_semaine", "🍲 Les plats de la semaine",
                          "Découvrez nos plats de la semaine, à emporter. Commandez en boutique !")),
     ]},
-    "pizzeria": {},
+    "pizzeria": {"levers": [
+        _opp("pizza_partage", "ventes", "Mettez en avant la soirée à plusieurs",
+             "On commande une pizza à plusieurs, le vendredi ou devant un match : écrivez vers 17 h 30.",
+             "menu", template=_t("pizza_partage", "🍕 Soirée pizza ?",
+                                 "Ce soir on s'occupe du dîner : commandez pour toute la table, sur place ou à emporter.")),
+    ]},
     "barbier": {"offer": "1 taille de barbe offerte", "levers": [
+        _opp("coupe_barbe", "ventes", "Annoncez la formule coupe + barbe avant la visite",
+             "Votre client décide avant de s'asseoir : un message et une affiche en vitrine lui donnent l'idée, une phrase en l'installant fait le reste.",
+             "panier_services", template=_t("coupe_barbe", "✂️ Coupe + barbe, la totale",
+                                 "Cette fois, faites les deux : demandez la formule coupe + barbe en arrivant.")),
         _idea("fete_peres", [6], "Fête des pères",
               "Une coupe ou un soin de barbe à offrir : annoncez vos cartes cadeaux en juin.", "ete",
               _t("fete_peres", "🎁 Offrez une coupe pour la Fête des pères",
                  "Nos cartes cadeaux sont disponibles au salon : coupe, barbe ou les deux.")),
     ]},
     "coiffure_homme": {"levers": [
+        _opp("soin_bac", "ventes", "Faites connaître le soin au bac",
+             "Un soin du cuir chevelu se décide avant le shampoing : annoncez-le dans un message, puis proposez-le au diagnostic.",
+             "panier_services", template=_t("soin_bac", "✂️ Un soin avec votre coupe",
+                                 "À votre prochaine coupe, demandez notre soin du cuir chevelu avant le shampoing.")),
         _idea("fete_peres_coiffure", [6], "Fête des pères",
               "Une coupe à offrir : annoncez vos cartes cadeaux en juin.", "ete",
               _t("fete_peres_coiffure", "🎁 Offrez une coupe pour la Fête des pères",
@@ -407,8 +450,17 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
              template=_t("soin_couleur", "✨ Un soin pour votre couleur",
                          "Lors de votre prochaine couleur, demandez notre soin : votre couleur dure plus longtemps.")),
     ]},
-    "coiffure_mixte": {},
+    "coiffure_mixte": {"levers": [
+        _opp("soin_ou_barbe", "ventes", "Annoncez soin et barbe avant la visite",
+             "Chacun sait ce qu'il vient faire avant de s'asseoir : un message donne l'idée du soin ou de la barbe, le diagnostic la confirme.",
+             "panier_services", template=_t("soin_ou_barbe", "✨ Et un petit plus ?",
+                                 "Soin, barbe, brushing : dites-nous en arrivant ce qui vous ferait plaisir.")),
+    ]},
     "institut": {"levers": [
+        _opp("option_resa", "ventes", "Faites ajouter un soin à la réservation",
+             "En cabine le temps est compté : c'est quand elle réserve que votre cliente peut ajouter une zone ou un soin.",
+             "panier_services", template=_t("option_resa", "✨ Un soin de plus ?",
+                                 "En réservant, demandez la zone ou le soin à ajouter : on prévoit le temps pour vous.")),
         _idea("epilation_ete", [5, 6], "Avant l'été",
               "L'épilation reprend avant les vacances : relancez vos clientes en mai-juin.", "ete",
               _t("epilation_ete", "☀️ Prête pour l'été ?",
@@ -422,18 +474,47 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
              template=_t("rappel_remplissage", "💅 C'est l'heure du remplissage",
                          "Vos ongles ont poussé ? Réservez votre remplissage cette semaine.", "inactive")),
     ]},
-    "spa_massage": {},
-    "fitness": {},
-    "crossfit": {},
-    "yoga": {"items": ("cours", "cours"), "offer": "1 cours offert"},
+    "spa_massage": {"levers": [
+        _opp("retour_mois", "fidelisation", "Faites revenir après le premier massage",
+             "Un soin découverte ne devient une habitude que s'il revient vite : invitez à réserver le suivant dans le mois.",
+             "fidelite", template=_t("retour_mois", "💆 Votre prochain moment à vous",
+                                 "Une heure rien que pour vous : réservez votre prochain soin ce mois-ci.")),
+    ]},
+    "fitness": {"levers": [
+        _opp("premieres_semaines", "fidelisation", "Accompagnez les premières semaines",
+             "Un nouveau membre qui ne prend pas l'habitude s'en va : proposez-lui un bilan et un programme dès le début.",
+             "fidelite", template=_t("premieres_semaines", "💪 Votre programme vous attend",
+                                 "Un coach fait le point avec vous et prépare votre programme : demandez à l'accueil.")),
+    ]},
+    "crossfit": {"levers": [
+        _opp("defi_box", "fidelisation", "Lancez un défi d'un mois",
+             "Un objectif commun fait revenir ceux qui décrochent : annoncez-le à toute la box et affichez les progrès.",
+             "fidelite", template=_t("defi_box", "🏋️ Le défi du mois",
+                                 "Un mois, un objectif, toute la box : inscrivez-vous auprès de votre coach.")),
+    ]},
+    "yoga": {"items": ("cours", "cours"), "offer": "1 cours offert", "levers": [
+        _opp("carte_cours", "fidelisation", "Faites finir la carte de cours",
+             "Une carte commencée puis oubliée ne sera pas renouvelée : rappelez les cours qui restent.",
+             "fidelite", template=_t("carte_cours", "🧘 Il vous reste des cours",
+                                 "Votre tapis vous attend : choisissez votre prochain cours cette semaine.", "inactive")),
+    ]},
     "danse": {"items": ("cours", "cours"), "offer": "1 cours offert", "levers": [
+        _opp("stage_danse", "ventes", "Remplissez vos stages de vacances",
+             "Les familles s'organisent quelques semaines avant les vacances : ouvrez les inscriptions à vos élèves d'abord.",
+             "offre_moment", template=_t("stage_danse", "💃 Stage des vacances",
+                                 "Les inscriptions au prochain stage sont ouvertes : réservez votre place.")),
         _idea("rentree_danse", [9], "Inscriptions de rentrée",
               "Septembre décide de l'année : relancez les élèves de l'an dernier.", "automne",
               _t("rentree_danse", "💃 Les cours reprennent",
                  "Inscriptions ouvertes pour la nouvelle saison : réservez votre place dès maintenant."),
               replaces="rentree", category="automne"),
     ]},
-    "arts_martiaux": {"items": ("cours", "cours"), "offer": "1 cours offert"},
+    "arts_martiaux": {"items": ("cours", "cours"), "offer": "1 cours offert", "levers": [
+        _opp("cours_ami", "acquisition", "Invitez un ami à l'entraînement",
+             "Un partenaire de plus, c'est un élève plus régulier : offrez un cours d'essai à un proche.",
+             "parrainage", template=_t("cours_ami", "🥋 Venez avec un ami",
+                                 "Cette semaine, votre ami essaie un cours avec vous. Dites-le à votre professeur.")),
+    ]},
     "tabac_presse": {"offer": "1 magazine offert", "emoji": "📰", "rules": ["tabac"], "levers": [
         _opp("hors_tabac", "fidelisation", "Récompensez la presse, les jeux et les services",
              "Votre carte fidélise sur la presse, la confiserie, les recharges et les services, jamais sur le "
@@ -498,6 +579,10 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
                                       "Rencontre avec un auteur samedi : entrée libre, venez avec vos amis !")),
     ]},
     "pressing": {"items": PRESTATIONS, "offer": "-10 % sur votre prochain dépôt", "levers": [
+        _opp("forfait_chemises", "fidelisation", "Proposez un forfait chemises",
+             "Vos clients de bureau en portent toutes les semaines : un forfait leur évite d'y penser.",
+             "fidelite", template=_t("forfait_chemises", "👔 Vos chemises prêtes pour lundi",
+                                 "Déposez-les avant vendredi : demandez notre forfait chemises en boutique.")),
         _idea("couettes", [4, 5], "Couettes et rideaux de printemps",
               "Au printemps, vos clients rangent les couettes : proposez le nettoyage des grosses pièces.",
               "printemps", _t("couettes", "🧺 Le grand nettoyage de printemps",
@@ -505,6 +590,10 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
               category="printemps"),
     ]},
     "boucherie": {"food": True, "offer": "-10 % sur votre prochain achat", "levers": [
+        _opp("repas_weekend", "ventes", "Écrivez le jeudi pour le repas du week-end",
+             "C'est là que vos clients pensent au dimanche : dites ce que vous avez préparé.",
+             "menu", template=_t("repas_weekend", "🥩 Et dimanche, on mange quoi ?",
+                                 "Rôtis, farcis, plats maison : commandez avant samedi, on vous prépare tout.")),
         _idea("barbecue", [5, 6, 7], "Saison des barbecues",
               "Brochettes, marinades, colis : préparez vos clients aux beaux jours.", "ete",
               _t("barbecue", "🔥 La saison des barbecues",
@@ -512,6 +601,10 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
         NOEL_COMMANDES("boucherie"),
     ]},
     "fromagerie": {"food": True, "offer": "-10 % sur votre prochain achat", "levers": [
+        _opp("fromage_semaine", "ventes", "Annoncez le fromage de la semaine",
+             "Un fromage à goûter fait entrer, et ressortir avec un deuxième : annoncez-le le jeudi.",
+             "offre_moment", template=_t("fromage_semaine", "🧀 Le fromage de la semaine",
+                                 "Venez goûter notre fromage de la semaine, affiné à point pour ce week-end.")),
         _idea("raclette", [11, 12, 1, 2], "Raclette et fondue",
               "L'hiver est votre saison : proposez les plateaux raclette et fondue à commander.", "automne",
               _t("raclette", "🧀 Raclette et fondue",
@@ -525,6 +618,10 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
                                          "Les produits de saison viennent d'arriver : passez les choisir !")),
     ]},
     "caviste": {"food": True, "offer": "-10 % sur votre prochain achat", "rules": ["alcool"], "levers": [
+        _opp("accord_repas", "ventes", "Conseillez le repas du week-end",
+             "Vos clients cherchent quoi servir samedi : un accord simple les amène en boutique.",
+             "menu", template=_t("accord_repas", "🍇 Que servir ce week-end ?",
+                                 "Dites-nous ce qu'il y a au menu : on vous trouve l'accord parfait.")),
         _opp("degustation_caviste", "acquisition", "Organisez une dégustation en boutique",
              "Un samedi avec un vigneron : vos clients découvrent et reviennent pour la bouteille qu'ils ont aimée.",
              "proximite", template=_t("degustation_caviste", "🍷 Dégustation ce samedi",
@@ -537,6 +634,10 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
         NOEL_COMMANDES("caviste"),
     ]},
     "epicerie": {"food": True, "offer": "-10 % sur votre prochain achat", "levers": [
+        _opp("nouveautes_epicerie", "ventes", "Faites goûter les nouveautés",
+             "Un producteur ou un produit à goûter le samedi donne une raison de repasser.",
+             "offre_moment", template=_t("nouveautes_epicerie", "🫙 À goûter cette semaine",
+                                 "De nouveaux produits viennent d'arriver : passez les goûter en boutique.")),
         _idea("paniers_garnis", [11, 12], "Paniers garnis",
               "Pour Noël et les cadeaux d'entreprise : proposez des paniers à composer.", "fetes",
               _t("paniers_garnis", "🎁 Nos paniers garnis",
@@ -544,6 +645,10 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
               replaces="fetes"),
     ]},
     "mode": {"offer": "-10 % sur votre prochain achat", "levers": [
+        _opp("nouveautes_mode", "ventes", "Prévenez des nouveaux arrivages",
+             "Vos meilleures clientes aiment choisir avant les autres : un message le jour de l'arrivage, sans remise.",
+             "offre_moment", template=_t("nouveautes_mode", "✨ Nouveautés en boutique",
+                                 "De nouvelles pièces viennent d'arriver : passez les essayer avant tout le monde.", "loyal")),
         _opp("avant_premiere", "fidelisation", "Ouvrez les soldes à vos fidèles en avant-première",
              "La veille des soldes, une soirée ou un accès réservé aux porteurs de carte récompense vos fidèles.",
              "fidelite", months=[1, 6, 7],
@@ -554,8 +659,18 @@ ACTIVITIES: Dict[str, Dict[str, Any]] = {
               _t("nouvelle_collection", "✨ La nouvelle collection est arrivée",
                  "Venez découvrir notre nouvelle collection en boutique cette semaine !"), category="printemps"),
     ]},
-    "autre_commerce": {},
-    "autre": {},
+    "autre_commerce": {"levers": [
+        _opp("nouveautes", "ventes", "Prévenez de vos nouveautés",
+             "Vos fidèles aiment savoir ce qui vient d'arriver : un message court, une photo, une date.",
+             "offre_moment", template=_t("nouveautes", "✨ Du nouveau chez nous",
+                                 "De nouveaux produits viennent d'arriver : venez les découvrir cette semaine.")),
+    ]},
+    "autre": {"levers": [
+        _opp("de_retour", "fidelisation", "Donnez une raison de revenir",
+             "Une nouveauté ou une attention datée fait revenir ceux qui sont venus une fois.",
+             "offre_moment", template=_t("de_retour", "✨ On pense à vous",
+                                 "Du nouveau vous attend cette semaine : passez nous voir !")),
+    ]},
 }
 
 
@@ -725,6 +840,27 @@ def _auto(key: str, sector: str, emoji: str) -> Dict[str, Dict[str, str]]:
     return {sc: {f: v.replace("{emoji}", emoji) for f, v in t.items()} for sc, t in texts.items()}
 
 
+# ---------------------------------------------------------------------------
+# The engine's own ideas (insights_page IDEAS) that make no sense in a trade
+# (user, 2026-12-10): a restaurant is closed at 16 h, a subscription is not
+# discounted by the hour, nobody goes to the barber's « à deux ».
+# ---------------------------------------------------------------------------
+SKIP_FAMILY = {"restaurant": {"happy_hour"}, "pizzeria": {"happy_hour"},
+               "gym": {"heures_creuses", "saint_valentin", "fetes"}}
+_PAS_A_DEUX = {"saint_valentin"}
+SKIP: Dict[str, set] = {
+    "barbier": _PAS_A_DEUX, "coiffure_homme": _PAS_A_DEUX, "pressing": _PAS_A_DEUX | {"heures_creuses"},
+    "primeur": _PAS_A_DEUX, "cbd": _PAS_A_DEUX, "restauration_rapide": _PAS_A_DEUX, "kebab": _PAS_A_DEUX,
+    "boucherie": _PAS_A_DEUX, "boulangerie": {"heures_creuses"},
+    "opticien": {"saint_valentin", "heures_creuses", "fetes"},
+    "tabac_presse": {"saint_valentin", "heures_creuses", "rentree"}, "bar_tabac": {"happy_hour", "heures_creuses"},
+    "librairie": {"heures_creuses"},
+}
+KEEP: Dict[str, set] = {"creperie": {"happy_hour"}, "brasserie": {"happy_hour"}}
+# books (loi Lang: 5 % at most), newspapers, games: no « -10 % » is written for them
+FIXED_PRICE = {"librairie", "tabac_presse", "bar_tabac"}
+
+
 def _build(key: str) -> Dict[str, Any]:
     act = A.BY_KEY[key]
     fam = FAMILIES.get(act["sector"]) or FAMILIES["other"]
@@ -741,6 +877,11 @@ def _build(key: str) -> Dict[str, Any]:
         "levers": levers, "generic_facts": generic,
         "facts": {k: FACTS[k] for k in sorted(wanted)},
         "rules": sorted(set(fam.get("rules") or []) | set(own.get("rules") or [])),
+        # services/journeys: how more is sold here; None: no basket in this trade
+        "panier": J.of(key)["panier"],
+        # generic ideas that make no sense here; a price fixed by law is not discounted
+        "skip": sorted((SKIP_FAMILY.get(act["sector"], set()) | SKIP.get(key, set())) - KEEP.get(key, set())),
+        "fixed_price": key in FIXED_PRICE,
         "auto": _auto(key, act["sector"], own.get("emoji") or fam["emoji"]),
     }
 
@@ -787,13 +928,14 @@ def _month(month: Any) -> int:
         return 1
 
 
-def prompt_context(play: Dict[str, Any], month: Any, *, offer: bool = True) -> str:
+def prompt_context(play: Dict[str, Any], month: Any, *, offer: bool = True, advice: bool = False) -> str:
     """What FidClic IA is told about the shop's trade: its activité, its words,
-    its key moments this month and its rules. `offer=False` where the IA must
-    promise nothing (Autopilot)."""
+    how it works (services/journeys), its key moments this month and its rules.
+    `offer=False` where the IA must promise nothing (Autopilot); `advice` adds
+    the trade's own actions (the chat)."""
     m = _month(month)
     parts = [f"Activité du commerce : {play['label']}. Il vend des {play['items'][1]} : "
-             "écris pour ce métier, jamais avec les mots d'un autre commerce."]
+             "écris pour ce métier, jamais avec les mots d'un autre commerce.", J.brief(play.get("key"), advice)]
     if offer:
         parts.append(f"Si tu proposes une offre, qu'elle reste dans le métier (exemple : {play['offer']}).")
     moments = [lv["title"] for lv in play["levers"] if lv.get("months") and in_season(lv, m)]

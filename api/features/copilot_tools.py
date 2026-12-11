@@ -417,8 +417,15 @@ def t_clients_segment(c: Ctx, args: Dict[str, Any]):
     if days:
         to += f"&birthday_from={days['du']}&birthday_to={days['au']}"
     return ({"segment": label, **({"jours": jours} if jours is not None else {}), **days, "nombre": len(hit),
+             **({"regle": inactive_rule(rules)} if key == "inactifs" and jours is None else {}),
              "exemples": [p.get("name") or "" for p in hit[:LIST_MAX]]},
             {"label": f"Clients ({label.lower()})", "to": to})
+
+
+def inactive_rule(rules) -> str:
+    """What « inactif » means in this shop — its own rule, said the same way everywhere."""
+    from features import customer_rules as R
+    return f"aucune visite depuis plus de {R.active_days(rules)} jours (la règle « Client actif » du commerce)"
 
 
 def _has_period(args: Dict[str, Any]) -> bool:

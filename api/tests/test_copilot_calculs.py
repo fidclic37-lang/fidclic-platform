@@ -162,7 +162,7 @@ def main():
     print("\nAucun chiffre du Copilote sans explication")
     act = K.activity("t", 30, now, None)
     recs = K.recommendations(shop)
-    facts = K._facts(shop, recs, fc, K.period_of("ce mois", now))
+    facts = {**K._facts(shop, recs, fc, K.period_of("ce mois", now)), "recommandations": K._ideas_facts(shop, recs[:6])}
     missing = set()
 
     def walk(x, path=()):

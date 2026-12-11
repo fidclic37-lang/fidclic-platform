@@ -472,7 +472,8 @@ def _offer_day(shop: Shop, token_data: Any = None) -> Optional[Dict[str, Any]]:
     best = _best_weekday(shop)
     try:
         from features import copilot as K
-        shop.viewer = getattr(token_data, "email", None)
+        if token_data is not None or not hasattr(shop, "viewer"):
+            shop.viewer = getattr(token_data, "email", None)
         cons = K._told(shop)
         if best and best["weekday"] in cons["full"] | cons["closed"]:
             f = K.fill_day(shop, cons)
@@ -598,7 +599,7 @@ def _templates(food: bool, play: Optional[Dict[str, Any]] = None) -> Dict[str, D
     emoji; the playbook's campaigns (« pb:… ») are resolved in `template`."""
     offert = (play or {}).get("offer") or ("1 boisson offerte" if food else "une réduction offerte")
     emoji = (play or {}).get("emoji") or ("☕" if food else "✨")
-    return {
+    out = {
         "relance_inactifs": {"title": f"{emoji} Vous nous manquez !",
                              "message": "Revenez nous voir cette semaine : une attention vous attend "
                                         "à votre prochaine visite.",
@@ -668,6 +669,25 @@ def _templates(food: bool, play: Optional[Dict[str, Any]] = None) -> Dict[str, D
                 "message": "Profitez de notre offre spéciale été, cette semaine seulement.",
                 "segment": "all"},
     }
+    return {k: {**t, "title": _priced(play, t["title"]), "message": _priced(play, t["message"])} for k, t in out.items()}
+
+
+# a price fixed by law (books, newspapers, games): an attention, not a discount
+_FIXED = ((" (ex : -20%)", ""), ("⏰ -15 % sur nos créneaux calmes", "⏰ Venez pendant les heures calmes"),
+          ("profitez de -10 % cette semaine sur", "une attention vous attend cette semaine sur"),
+          ("Profitez de -15 % sur les créneaux les plus calmes de la semaine.",
+           "Venez pendant les heures calmes de la semaine : une attention vous attend."),
+          ("-15% sur les créneaux les plus calmes de la semaine.", "Une attention pendant les heures calmes de la semaine."),
+          ("-10% sur une sélection de", "Une attention sur une sélection de"),
+          ("-10 % sur une sélection de", "Une attention sur une sélection de"),
+          ("-10 % sur votre deuxième passage,", "une attention à votre deuxième passage,"))
+
+
+def _priced(play: Optional[Dict[str, Any]], text: str) -> str:
+    if (play or {}).get("fixed_price"):
+        for a, b in _FIXED:
+            text = text.replace(a, b)
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -677,34 +697,29 @@ def _opportunities(shop: Shop) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     m = shop.monthly
 
-    # Ventes — panier moyen
+    # Ventes — panier moyen, the way this trade sells more (services/journeys,
+    # user 2026-12-10: a barber was told to sell a beard trim at the till).
+    # No such card where nobody pays visit by visit (a gym).
     ipv = _items_per_visit(shop)
     one, many = shop.play["items"]
-    offer_words = (f"{'menus' if shop.meals else 'formules'} ou produits" if shop.food
-                   else f"formules ou {many}")
-    if ipv is not None:
-        body = (f"Vos clients achètent en moyenne {_fr(ipv)} produit{'s' if ipv >= 2 else ''}. "
-                f"En proposant des {offer_words} complémentaires, vous pouvez augmenter votre "
-                "panier moyen.") if shop.food else (
-                f"Vos clients prennent en moyenne {_fr(ipv)} {many if ipv >= 2 else one}. "
-                f"En proposant des {offer_words} complémentaires, vous pouvez augmenter "
-                "votre panier moyen.")
-    elif shop.shop_avg > 0:
-        body = (f"{'Sur les 30 derniers jours, votre' if shop.shop_avg_window else 'Votre'} panier moyen est de "
-                f"{_eur_cents(shop.shop_avg)}. En proposant des {offer_words} "
-                "complémentaires, vous pouvez l'augmenter.")
-    else:
-        body = (f"En proposant des {offer_words} "
-                "complémentaires, vous pouvez augmenter votre panier moyen.")
-    out.append({
-        "key": "panier_moyen", "category": _category("ventes"),
-        "title": "Augmentez votre panier moyen", "body": body,
-        "image": "panier" if shop.sells_products else "panier_services", "icon": "cart",
-        "impact": _figure(shop, "panier_moyen"),
-        "difficulty": {"label": "Facile", "tone": "green", "filled": 3},
-        "cta": {"label": "Voir les actions", "kind": "scroll", "target": "actions"},
-        "score": m * 0.085, "done": False,
-    })
+    if shop.play.get("panier"):
+        if ipv is not None:
+            fact = (f"Vos clients achètent en moyenne {_fr(ipv)} produit{'s' if ipv >= 2 else ''}. " if shop.sells_products
+                    else f"Vos clients prennent en moyenne {_fr(ipv)} {many if ipv >= 2 else one}. ")
+        elif shop.shop_avg > 0:
+            fact = (f"{'Sur les 30 derniers jours, votre' if shop.shop_avg_window else 'Votre'} panier moyen est de "
+                    f"{_eur_cents(shop.shop_avg)}. ")
+        else:
+            fact = ""
+        out.append({
+            "key": "panier_moyen", "category": _category("ventes"),
+            "title": "Augmentez votre panier moyen", "body": fact + shop.play["panier"],
+            "image": "panier" if shop.sells_products else "panier_services", "icon": "cart",
+            "impact": _figure(shop, "panier_moyen"),
+            "difficulty": {"label": "Facile", "tone": "green", "filled": 3},
+            "cta": {"label": "Voir les actions", "kind": "scroll", "target": "actions"},
+            "score": m * 0.085, "done": False,
+        })
 
     # Fidélisation — inactifs
     dormant = _inactive(shop)
@@ -786,7 +801,8 @@ def _opportunities(shop: Shop) -> List[Dict[str, Any]]:
 
     # Ventes — heures creuses
     hrs = _hours(shop)
-    if hrs and hrs["quiet"]:
+    happy = shop.drinks and "happy_hour" not in shop.play["skip"]
+    if hrs and hrs["quiet"] and (happy or "heures_creuses" not in shop.play["skip"]):
         a, b = hrs["quiet"]
         out.append({
             "key": "heures_creuses", "category": _category("ventes"),
@@ -794,11 +810,11 @@ def _opportunities(shop: Shop) -> List[Dict[str, Any]]:
             "body": f"Le créneau {a}h–{b}h (heure de Paris) est le plus calme de votre journée, sur vos "
                     f"{hrs['visits']} passages des {hrs['days']} derniers jours. Une offre ciblée sur "
                     "ce créneau peut remplir vos heures creuses.",
-            "image": "happyhour" if shop.drinks else "heures_creuses", "icon": "clock",
+            "image": "happyhour" if happy else "heures_creuses", "icon": "clock",
             "impact": _figure(shop, "heures_creuses"),
             "difficulty": {"label": "Moyenne", "tone": "amber", "filled": 2},
             "cta": {"label": "Créer l'offre", "kind": "template",
-                    "template": "happy_hour" if shop.drinks else "heures_creuses"},
+                    "template": "happy_hour" if happy else "heures_creuses"},
             "score": m * 0.05, "done": False,
         })
 
@@ -898,7 +914,7 @@ def _actions(shop: Shop) -> List[Dict[str, Any]]:
         impact = _figure(shop, "anniversaire")
     out.append({
         "key": "anniversaire", "title": "Lancez une offre anniversaire automatique",
-        "body": "Souhaitez automatiquement un joyeux anniversaire avec une offre spéciale (ex : -20%).",
+        "body": _priced(shop.play, "Souhaitez automatiquement un joyeux anniversaire avec une offre spéciale (ex : -20%)."),
         "benefit": "Clients plus engagés", "image": "anniversaire", "icon": "cake",
         "impact": impact, "setup": "5 minutes",
         "cta": {"label": "Activer", "kind": "activate", "action": "birthday",
@@ -929,7 +945,7 @@ def _actions(shop: Shop) -> List[Dict[str, Any]]:
     out.append({
         "key": "palier", "title": "Boostez votre carte de fidélité",
         "body": f"Proposez un palier supplémentaire (ex : 1 {shop.play['items'][0]} "
-                "offert) pour inciter à revenir.",
+                f"{'offerte' if shop.play['items'][0] in ('prestation', 'séance') else 'offert'}) pour inciter à revenir.",
         "benefit": "Clients plus fidèles", "image": "fidelite", "icon": "card",
         "impact": _figure(shop, "palier"), "setup": "10 minutes",
         "cta": {"label": "Configurer", "kind": "navigate", "to": "/dashboard/card"},
@@ -1017,22 +1033,24 @@ def _ideas(shop: Shop) -> List[Dict[str, Any]]:
         out.append(item)
 
     now_key, next_key = _season(month)
-    evergreen = ["happy_hour" if shop.drinks else "heures_creuses", "parrainage"]
+    skip = set(shop.play["skip"])
+    happy = shop.drinks and "happy_hour" not in skip
+    evergreen = ["happy_hour" if happy else "heures_creuses", "parrainage"]
     order = [now_key] + evergreen + [next_key]
     rest = [k for k in IDEAS if k not in order]
     for key in order + rest:
         spec = IDEAS[key]
-        if key in replaced:
+        if key in replaced or key in skip:
             continue
-        if spec.get("drinks_only") and not shop.drinks:
+        if spec.get("drinks_only") and not happy:
             continue
-        if spec.get("nodrinks_only") and shop.drinks:
+        if spec.get("nodrinks_only") and happy:
             continue
         body = (spec.get("body_food") if shop.food and spec.get("body_food")
                 else spec.get("body") or spec.get("body_food"))
         out.append({
             "key": key, "category": _category(spec["category"]), "title": spec["title"],
-            "body": body.replace("{offer}", shop.play["offer"]),
+            "body": _priced(shop.play, body.replace("{offer}", shop.play["offer"])),
             "image": spec["image"],
             "cta": {"label": "Utiliser ce modèle", "kind": "template", "template": key},
         })
@@ -1224,11 +1242,16 @@ def template_body(key: str, day: Optional[int] = None, request: Request = None,
     out = _template_body(key, day, request, source, token_data, scope)
     if not isinstance(out, dict) or key.startswith("produit:"):      # « Créer une offre » on a product: he asks for one
         return out
+    return _as_said(out, token_data.tenant_id, getattr(token_data, "email", None), scope.ids)
+
+
+def _as_said(out: Dict[str, Any], tid: str, email: Optional[str], ids: Any) -> Dict[str, Any]:
+    """A message in what the owner said: « jamais de promo », no offer in it."""
     try:
         from features import copilot_memory as CM
         from services import said_guard as G
         if G.offers(f"{out.get('title')} {out.get('message')}"):
-            cons = CM.constraints(token_data.tenant_id, getattr(token_data, "email", None), scope.ids)
+            cons = CM.constraints(tid, email, ids)
             if "offres" in cons["avoid"]:
                 out = {**out, "title": "👋 On vous attend",
                        "message": "Cela nous ferait plaisir de vous revoir : passez nous voir, sur présentation de votre carte."}
@@ -1367,17 +1390,32 @@ def _template_body(key: str, day: Optional[int] = None, request: Request = None,
     # for (the Copilote's forecast peak), or else the shop's strongest day.
     if not isinstance(day, int) or not (0 <= day <= 6):
         day = None
-    best = ({"weekday": day} if day is not None else _offer_day(shop, token_data)) if key == "offre_jour" else None
-    if key == "visite_jour" and day is not None:
-        out["title"] = f"👋 On vous attend {WEEKDAY_FR[day]}"
-        out["message"] = (f"Ce {WEEKDAY_FR[day]}, un moment plus calme pour venir nous voir : on vous attend, "
-                          "sur présentation de votre carte.")
-    if best:
-        name = WEEKDAY_FR[best["weekday"]]
-        out["title"] = f"✨ Offre spéciale du {name}"[:50]
-        out["message"] = (f"Ce {name} seulement : une offre spéciale vous attend sur présentation "
-                          "de votre carte.")
+    out.update(_day_words(shop, key, day, token_data))
     return out
+
+
+def _day_words(shop: "Shop", key: str, day: Optional[int], token_data: TokenData = None) -> Dict[str, str]:
+    if key == "visite_jour" and day is not None:
+        return {"title": f"👋 On vous attend {WEEKDAY_FR[day]}",
+                "message": f"Ce {WEEKDAY_FR[day]}, un moment plus calme pour venir nous voir : on vous attend, "
+                           "sur présentation de votre carte."}
+    best = ({"weekday": day} if day is not None else _offer_day(shop, token_data)) if key == "offre_jour" else None
+    if not best:
+        return {}
+    name = WEEKDAY_FR[best["weekday"]]
+    return {"title": f"✨ Offre spéciale du {name}"[:50],
+            "message": f"Ce {name} seulement : une offre spéciale vous attend sur présentation de votre carte."}
+
+
+def words_of(shop: "Shop", cta: Optional[Dict[str, Any]]) -> Optional[Dict[str, str]]:
+    """The title and the message an idea's button opens the composer on."""
+    key = (cta or {}).get("template") or ""
+    spec = _templates(shop.food, shop.play).get(key)
+    if not spec:
+        return None
+    spec = {**spec, **_day_words(shop, key, (cta or {}).get("day"))}
+    spec = _as_said(spec, shop.tid, getattr(shop, "viewer", None), shop.scope.ids if shop.scope is not None else None)
+    return {"title": spec["title"], "message": spec["message"]}
 
 
 @router.post("/api/owner/insights/actions/{action}/activate")
