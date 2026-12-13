@@ -65,7 +65,7 @@ def rule(key: str) -> str:
 # ---------------------------------------------------------------------------
 PLAIN = ""
 FIELDS: Dict[str, str] = {
-    "clients_total": "clients", "clients_inactifs_30j": "inactive", "clients_a_risque": "a_risque",
+    "clients_total": "clients", "clients_inactifs.nombre": "inactive", "clients_a_risque": "a_risque",
     "anniversaires_7j": "anniversaires", "nouveaux_une_visite": "une_visite",
     "visites_30j": "visits", "evolution_visites_pct": "evolution", "ca_30j_eur": "revenue", "evolution_ca_pct": "evolution",
     "panier_moyen_eur": "basket", "meilleur_jour_ecart_pct": "meilleur_jour",

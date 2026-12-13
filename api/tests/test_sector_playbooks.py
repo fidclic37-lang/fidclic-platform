@@ -171,7 +171,7 @@ def main():
     check("… but is not told to write a menu du jour", "menu_du_jour" not in keys_of(pay["bar"], "actions"))
     check("a café still gets its Happy Hour", "happy_hour" in keys_of(pay["cafe"], "ideas"))
     check("a barbier never hears of drinks", "boisson" not in text(pay["barb"]).lower())
-    check("… speaks of prestations", "prestation" in text(pay["barb"]["opportunities"]))
+    check("… speaks of its own work (the cut, the beard)", "barbe" in text(pay["barb"]["opportunities"]))
     barb_levers = {lv["key"] for lv in plays["barbier"]["levers"] if lv["shelf"] == "opportunite"}
     check("the barbier's own advice is on its opportunities shelf",
           barb_levers and barb_levers <= keys_of(pay["barb"], "opportunities"))

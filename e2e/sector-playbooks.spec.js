@@ -34,7 +34,7 @@ test('Insights advises the shop’s own activity, with only sourced figures', as
     // the learning ranking (2026-10-30) may put it behind « Voir toutes les opportunités »
     const moreOpps = page.getByRole('button', { name: /Voir toutes les opportunités/ });
     if (await moreOpps.isVisible()) await moreOpps.click();
-    await expect(page.getByText('Proposez le prochain rendez-vous en caisse').first()).toBeVisible();
+    await expect(page.getByText('Fixez la prochaine visite avant le départ').first()).toBeVisible();
     const source = page.getByRole('link', { name: /Source : BrightLocal/ });
     await expect(source.first()).toBeVisible();
     await expect(source.first()).toHaveAttribute('href', /^https:\/\/www\.brightlocal\.com\//);

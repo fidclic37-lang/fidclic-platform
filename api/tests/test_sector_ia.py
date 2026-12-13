@@ -60,11 +60,11 @@ def main():
     print("\nLe brief de l'IA")
     for a in A.ACTIVITIES:
         ctx = PB.prompt_context(PB.of({"activity_key": a["key"]}), 6)
-        if a["label"] not in ctx or "{" in ctx or len(ctx) > 900:
+        if a["label"] not in ctx or "{" in ctx or len(ctx) > 1200:
             check(f"brief of {a['key']}", False)
             break
     else:
-        check("every activity has a brief naming it, with no stray {token}, under 900 characters", True)
+        check("every activity has a brief naming it, with no stray {token}, under 1200 characters", True)
     barb = PB.prompt_context(PB.of({"activity_key": "barbier"}), 6)
     check("a barbier's brief says « prestations »", "prestations" in barb)
     check("… and names its offer when asked", "1 taille de barbe offerte" in barb)

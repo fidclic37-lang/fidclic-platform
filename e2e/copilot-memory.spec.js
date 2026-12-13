@@ -21,8 +21,9 @@ test('the Copilote remembers, and the owner keeps the last word', async ({ page,
   for (const it of (await (await request.get('/api/me/ai-memory', { headers: H })).json()).items) {
     await request.delete(`/api/me/ai-memory/${it.id}`, { headers: H });
   }
-  // the demo shop is on Pro: 5 Copilote questions a day — 3 here, « Retiens que… » below
-  for (let i = 0; i < 3; i += 1) {
+  // the demo shop is on Pro: 5 Copilote questions a day — 2 here, « Retiens que… » below,
+  // 1 in copilot-same-idea, 1 in golden-set
+  for (let i = 0; i < 2; i += 1) {
     await request.post('/api/owner/copilot/chat', { headers: SH, data: { message: `Question numéro ${i}` } });
   }
 
