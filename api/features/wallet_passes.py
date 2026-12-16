@@ -66,7 +66,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from services import card_owner as CO
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -87,7 +87,11 @@ def init(db):
         _db.pass_push_log.create_index([("serial", 1), ("sent_at", -1)])
         _db.pass_push_log.create_index([("device_id", 1), ("checked_at", 1)])
         _db.pass_registration_log.create_index([("serial", 1), ("at", -1)])
-        _db.pass_registration_log.create_index("at", expireAfterSeconds=REG_LOG_DAYS * 24 * 3600)
+        # kept forever (user, 2026-12-16: « since inception rhe for each
+        # client »): a database made before still has the 90-day TTL index
+        for name, ix in _db.pass_registration_log.index_information().items():
+            if ix.get("expireAfterSeconds") is not None:
+                _db.pass_registration_log.drop_index(name)
         _db.img_cache.create_index("at", expireAfterSeconds=30 * 24 * 3600)
     except Exception:
         pass
@@ -160,7 +164,7 @@ def _push_state(row: Dict[str, Any], now: datetime) -> str:
 # it is registered; every way a registration starts, fails or ends is kept
 # here with its reason, so one client's card can be traced, not guessed.
 # ---------------------------------------------------------------------------
-REG_LOG_DAYS = 90
+# Kept forever since 2026-12-16 (it was 90 days): a card is traced back to its birth.
 UNREGISTERED_FETCH_EVERY = timedelta(hours=1)
 REFUSED_EVERY = timedelta(hours=1)        # a card number is on its QR: no flood of refusals
 REGISTER_GRACE = timedelta(minutes=10)    # an iPhone registers seconds after the add
@@ -173,7 +177,12 @@ REG_EVENTS = {
     "downloaded": "Carte téléchargée depuis sa page",
     "fetched_unregistered": "Mise à jour par un iPhone non inscrit",
     "caught_up": "Inscrit après un changement : carte mise à jour tout de suite",
+    # from the client's record, for what happened before the log (2026-10-30)
+    "card_created": "Carte créée",
+    "first_added": "Ajoutée sur un iPhone pour la première fois",
 }
+EVENTS_PAGE = 50
+EVENTS_SKIP_MAX = 1_000_000
 APPLE_STATES = {
     "registered": "Sur un iPhone — mises à jour automatiques",
     "on_phone_unregistered": "Sur un iPhone, mais pas inscrit — pas de mise à jour automatique",
@@ -3678,8 +3687,42 @@ def owner_wallet_stats(token_data: TokenData = Depends(require_role(["business_o
     }
 
 
+def _wallet_events(c: Dict[str, Any], serial: Optional[str], skip: int) -> tuple:
+    """One page of a card's history, newest first, and whether older lines
+    are left. The log (since 2026-10-30) is kept forever; what came before it
+    is read from the client's record, on the last page only: « Carte créée »
+    always, the first iPhone add and the download when older than the log."""
+    if not serial:
+        return [], False
+    q = {"serial": serial, "tenant_id": c.get("tenant_id")}
+    rows = list(_db.pass_registration_log.find(q).sort([("at", -1), ("_id", -1)]).skip(skip).limit(EVENTS_PAGE + 1))
+    more = len(rows) > EVENTS_PAGE
+    out = [{"at": _iso_or_none(e.get("at")), "kind": e.get("kind"), "label": REG_EVENTS.get(e.get("kind"), e.get("kind")),
+            "detail": e.get("detail"), "device": e.get("device"), "source": "log"} for e in rows[:EVENTS_PAGE]]
+    if more:
+        return out, True
+    if skip and not rows:                               # past the end: the record lines were on the last page
+        return [], False
+    oldest = _db.pass_registration_log.find_one(q, {"_id": 0, "at": 1}, sort=[("at", 1)])
+    start = _aware_dt((oldest or {}).get("at"))
+    fiche = []
+    for kind, d in (("first_added", c.get("wallet_first_added_at") or c.get("wallet_added_at")),
+                    ("downloaded", c.get("apple_downloaded_at"))):
+        d = _aware_dt(d)
+        if d and (start is None or d < start):
+            fiche.append((d, kind))
+    born = _aware_dt(c.get("created_at"))
+    if born:
+        fiche = [(max(d, born), k) for d, k in fiche] + [(born, "card_created")]
+    fiche.sort(key=lambda x: x[0], reverse=True)       # card_created last: stable sort keeps it after an equal date
+    out += [{"at": d.isoformat(), "kind": k, "label": REG_EVENTS[k], "detail": None, "device": None, "source": "fiche"}
+            for d, k in fiche]
+    return out, False
+
+
 @router.get("/api/owner/clients/{customer_id}/wallet")
 def client_wallet(customer_id: str, request: Request = None,
+                  events_skip: int = Query(0, ge=0, le=EVENTS_SKIP_MAX),
                   token_data: TokenData = Depends(require_role(["business_owner", "administrateur", "manager"],
                                                               partial_ok=True))):
     """One client's whole Wallet chain (user, 2026-10-30): where the card is,
@@ -3695,8 +3738,7 @@ def client_wallet(customer_id: str, request: Request = None,
     saved = google_saved(c, g)
     state = apple_state(c, {serial} if regs else set(), {serial} if saved else set(), now)
     pushes = list(_db.pass_push_log.find({"serial": serial}, {"_id": 0}).sort("sent_at", -1).limit(10)) if serial else []
-    events = list(_db.pass_registration_log.find({"serial": serial, "tenant_id": c.get("tenant_id")})
-                  .sort([("at", -1), ("_id", -1)]).limit(20)) if serial else []
+    events, more = _wallet_events(c, serial, events_skip)
     return {
         "serial": serial,
         "apple": {
@@ -3711,9 +3753,8 @@ def client_wallet(customer_id: str, request: Request = None,
                         "apple": h.get("status"), "reason": h.get("reason"),
                         "asked_at": _iso_or_none(h.get("checked_at")), "downloaded_at": _iso_or_none(h.get("fetched_at")),
                         "state": _push_state(h, now)} for h in pushes],
-            "events": [{"at": _iso_or_none(e.get("at")), "kind": e.get("kind"),
-                        "label": REG_EVENTS.get(e.get("kind"), e.get("kind")), "detail": e.get("detail"),
-                        "device": e.get("device")} for e in events],
+            "events": events,
+            "events_more": more,
             "downloaded_at": _iso_or_none(c.get("apple_downloaded_at")),
             "removed_at": _iso_or_none(c.get("wallet_removed_at")),
         },

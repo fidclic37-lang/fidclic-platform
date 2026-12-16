@@ -6,11 +6,16 @@ import { ownerAPI } from '../lib/api';
    « 80 % des clients doivent rafraîchir leur carte »). Where the card is,
    each iPhone that holds it, the last pushes — Apple's answer, whether the
    iPhone asked and downloaded — and every registration event with its
-   reason. Read only. */
+   reason. Read only. The history is kept forever (2026-12-16) and goes
+   back to the card's birth: older lines come from the client's record. */
 
 const TZ = 'Europe/Paris';
 const when = (iso) => (iso ? new Date(iso).toLocaleString('fr-FR', {
   timeZone: TZ, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }) : '—');
+
+// the history spans years: its dates carry the year
+const whenFull = (iso) => (iso ? new Date(iso).toLocaleString('fr-FR', {
+  timeZone: TZ, day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '—');
 
 const TONE = {
   registered: { bg: '#E7F7EE', fg: '#0F7A45' },
@@ -31,15 +36,30 @@ const Title = ({ icon: Icon, children }) => (
 export default function ClientWallet({ clientId }) {
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
+  const [events, setEvents] = useState([]);
+  const [more, setMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   useEffect(() => {
     let alive = true;
     setD(null);
     ownerAPI.clientWallet(clientId)
-      .then(({ data }) => { if (alive) { setD(data); setError(''); } })
+      .then(({ data }) => {
+        if (!alive) return;
+        setD(data); setError('');
+        setEvents(data.apple.events || []); setMore(!!data.apple.events_more);
+      })
       .catch((e) => { if (alive) setError(e?.response?.data?.detail || "La carte Wallet n'a pas pu être chargée."); });
     return () => { alive = false; };
   }, [clientId]);
+
+  const loadMore = () => {
+    setLoadingMore(true);
+    ownerAPI.clientWallet(clientId, events.length)
+      .then(({ data }) => { setEvents((old) => [...old, ...(data.apple.events || [])]); setMore(!!data.apple.events_more); })
+      .catch(() => setMore(false))
+      .finally(() => setLoadingMore(false));
+  };
 
   if (error) return <p className="rounded-lg bg-[#FEF2F2] px-3 py-2.5 text-[13px] text-[#B91C1C]">{error}</p>;
   if (!d) return <p className="flex items-center gap-2 text-[13px] text-[#64748B]"><Loader2 size={16} className="animate-spin" /> Chargement…</p>;
@@ -89,16 +109,23 @@ export default function ClientWallet({ clientId }) {
 
       <section>
         <Title icon={History}>Historique</Title>
-        {a.events.length === 0 && <p className="text-[13px] text-[#64748B]">Rien d&apos;enregistré pour l&apos;instant.</p>}
+        {events.length === 0 && <p className="text-[13px] text-[#64748B]">Rien d&apos;enregistré pour l&apos;instant.</p>}
         <ul className="divide-y divide-[#EEF3FB]">
-          {a.events.map((e, i) => (
-            <li key={i} className="py-2 text-[12.5px]" data-testid="wallet-event">
-              <span translate="no" className="mr-2 text-[#64748B]">{when(e.at)}</span>
+          {events.map((e, i) => (
+            <li key={i} className="py-2 text-[12.5px]" data-testid="wallet-event" data-kind={e.kind} data-source={e.source}>
+              <span translate="no" className="mr-2 text-[#64748B]">{whenFull(e.at)}</span>
               <span className="text-[#0B1C3F]">{e.label}</span>
               {e.detail && <span className="text-[#64748B]"> — {e.detail}</span>}
+              {e.source === 'fiche' && <span className="ml-1.5 text-[11.5px] text-[#94A3B8]">(d&apos;après la fiche client)</span>}
             </li>
           ))}
         </ul>
+        {more && (
+          <button type="button" onClick={loadMore} disabled={loadingMore} data-testid="wallet-events-more"
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-[#DCE6F5] px-3 py-1.5 text-[12.5px] font-semibold text-[#2F6BFF] hover:bg-[#F5F8FF] disabled:opacity-60">
+            {loadingMore && <Loader2 size={13} className="animate-spin" />} Voir plus
+          </button>
+        )}
       </section>
     </div>
   );
