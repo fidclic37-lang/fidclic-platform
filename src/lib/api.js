@@ -809,7 +809,7 @@ export const ownerAPI = {
   cancelClientPurchase: (id, visitId, body) => api.post(`/owner/clients/${id}/purchases/${encodeURIComponent(visitId)}/cancel`, body || {}),
   clientProfil: (id) => api.get(`/owner/clients/${id}/profil`),
   // Profil client › « Carte Wallet »: one card's whole Wallet chain (features/wallet_passes.client_wallet)
-  clientWallet: (id) => api.get(`/owner/clients/${id}/wallet`),
+  clientWallet: (id, eventsSkip = 0) => api.get(`/owner/clients/${id}/wallet`, eventsSkip ? { params: { events_skip: eventsSkip } } : undefined),
   brainDetectors: () => api.get('/owner/brain/detectors'),
   saveClientFiche: (id, body) => api.put(`/owner/clients/${id}/fiche`, body),
   // multi-store (2026-10-12): the client's home store, a store's link
