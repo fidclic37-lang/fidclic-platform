@@ -1,7 +1,7 @@
 fastapi==0.109.2
 pydantic==2.6.1
 bcrypt==4.1.2
-pyjwt==2.8.0
+pyjwt==2.15.1
 python-multipart==0.0.6
 mongomock-motor==0.0.21
 motor==3.3.2
@@ -13,7 +13,7 @@ pywebpush==2.0.0
 cryptography==42.0.5
 python-dateutil==2.9.0.post0
 stripe==11.4.1
-Pillow==10.4.0
+Pillow==13.0.0
 pillow-heif==0.22.0          # iPhone HEIC photos → JPEG for the vision models (services/vision_image)
 httpx[http2]==0.27.2
 reportlab==5.0.1
