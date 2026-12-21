@@ -38,7 +38,7 @@ in-memory mongomock.
 ## Environments
 
 `main` is production at `app.fidclic.com`. Every branch gets a Vercel preview, and
-**previews use the production database**. See `docs/verification.md`.
+**previews never touch the live database or keys** (`services/preview_guard.py`). See `docs/verification.md`.
 
 ## Planned, not built
 

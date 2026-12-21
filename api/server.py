@@ -4,6 +4,11 @@
 import time as _boot_time
 _BOOT_T0 = _boot_time.perf_counter()
 
+# A preview never touches the live shops: the live database and keys leave the
+# environment before anything reads them (services/preview_guard, 2026-12-21).
+from services import preview_guard as _preview_guard  # noqa: E402
+_preview_guard.apply()
+
 from datetime import datetime, timezone, timedelta
 import uuid
 import contextvars

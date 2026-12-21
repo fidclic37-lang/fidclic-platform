@@ -69,8 +69,8 @@ messages aur screen pe dikhne wali cheezein tumhare paas aati hain.
 ## Human test
 
 - **Local pe karo:** `npx vite build`, phir `python3 scripts/dev_local.py`, phir `http://localhost:8765`.
-- **Preview URL pe sirf dekho.** Preview production database use karta hai, toh wahan
-  scan, edit ya send mat karna.
+- **Preview URL pe sirf pages dekho.** Preview ke paas koi database nahi hai (asli
+  dukaanon ka data wahan kabhi nahi aata), aur woh Vercel login ke peeche hai.
 - **Bug mile toh** PR ke session mein normal words mein likh do. Loop wahi se aage badhega.
 
 ## Loop kab mat chalao
