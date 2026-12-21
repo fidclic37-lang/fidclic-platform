@@ -31,6 +31,10 @@ import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
 
+# A preview never touches the live shops (services/preview_guard, 2026-12-21).
+from services import preview_guard as _preview_guard  # noqa: E402
+_preview_guard.apply()
+
 import pymongo  # noqa: E402
 from pymongo import errors as _mongo_errors  # noqa: E402
 from fastapi import FastAPI  # noqa: E402

@@ -15,7 +15,7 @@
 7. NEVER take autonomous product decisions — propose, let him decide. He says "don't take autonomous decisions."
 8. He tests on the live Vercel deploy after every push. Cache issues are common — always remind hard-refresh (Cmd+Shift+R) if a change "doesn't show."
 
-9. Platform fixes run as loops: `/new-task`, then the `/goal` line it gives. Start with `docs/loop/README.md`. Test on the local server: **Vercel previews use the production database** (`docs/verification.md`).
+9. Platform fixes run as loops: `/new-task`, then the `/goal` line it gives. Start with `docs/loop/README.md`. Test on the local server: **Vercel previews have no database** (`services/preview_guard.py`, `docs/verification.md`).
 
 ---
 

@@ -7,11 +7,15 @@ How to know a change works. A loop is only as honest as this file.
 | Place | Data | Use it for |
 |---|---|---|
 | Local (`scripts/dev_local.py`) | In-memory demo data, gone on restart | All testing, by Claude and by hand |
-| Vercel preview | **The production database** | Looking only. Never create, edit, scan or send |
+| Vercel preview | **None** (or a test cluster set as `PREVIEW_MONGODB_URI`) | Looking at pages. Behind the Vercel login |
 | Production (`app.fidclic.com`) | Live merchants | Nothing, unless the user asks |
 
-`MONGODB_URI` is set for both Production and Preview on Vercel, so a preview URL
-reads and writes real merchant data. Pentests and load runs are local only.
+Since 2026-12-21 a preview never touches the live shops: `api/services/preview_guard.py`
+drops the live database and keys (`MONGODB_URI`, `JWT_SECRET`, the wallet and
+mail keys…) on `VERCEL_ENV=preview`, so `/api` answers 503 there. A preview can
+get its own test cluster and key as `PREVIEW_MONGODB_URI` / `PREVIEW_JWT_SECRET`
+(a copy of the live value is refused). Previews are also behind the Vercel login
+(Deployment Protection). Pentests and load runs are local only.
 
 ## Automated checks
 
