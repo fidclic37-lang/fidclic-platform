@@ -183,8 +183,10 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     print("\nAdvice while writing")
     tips = http("POST", "/api/owner/campaigns/learning/tips", OWN,
                 json={"title": "Promo", "message": "-20% ce samedi", "segment": "all"}).json()
-    kinds = {t["kind"]: t for t in tips["tips"]}
-    check("a discount gets a warning", "warn" in kinds and "Une remise" in kinds["warn"]["text"], tips["tips"])
+    # Several warnings can come back (a weekday send adds « En semaine… »): the
+    # discount's must be among them, whatever day the test runs.
+    check("a discount gets a warning",
+          any(t["kind"] == "warn" and "Une remise" in t["text"] for t in tips["tips"]), tips["tips"])
     check("and the gift is suggested instead",
           any(t["kind"] == "try" and t["value"] == "cadeau" and "un cadeau" in t["text"] for t in tips["tips"]), tips["tips"])
     good = http("POST", "/api/owner/campaigns/learning/tips", OWN, json={"title": "Café offert", "message": "Votre café est offert"}).json()
