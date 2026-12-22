@@ -374,6 +374,31 @@ def main():
     check("unit: SIGNUPS_PER_HOUR is 100", LG.SIGNUPS_PER_HOUR == 100)
     check("unit: a signup with no address is not limited", LG.signup_allowed(T1, "") is True)
 
+    # The local e2e server signs up hundreds of test cards from 127.0.0.1 in
+    # one run: it may raise the limit, a Vercel deploy never can.
+    import os as _os
+    _saved = {k: _os.environ.get(k) for k in ("SIGNUP_LIMIT_PER_HOUR", "VERCEL")}
+    try:
+        _os.environ.pop("VERCEL", None)
+        _os.environ["SIGNUP_LIMIT_PER_HOUR"] = "100000"
+        db.signup_guard.update_one({"tenant_id": T1, "ip": "203.0.113.7", "hour": LG._hour()}, {"$set": {"n": 100}}, upsert=True)
+        check("unit: a local test server may raise the limit", LG.signup_cap() == 100000)
+        check("…and the 101st address-signup then passes",
+              join(slug1, 104, "203.0.113.7", store1).status_code == 200)
+        _os.environ["VERCEL"] = "1"
+        check("unit: on Vercel the switch is ignored (100)", LG.signup_cap() == 100)
+        check("…so the next one is refused there", join(slug1, 105, "203.0.113.7", store1).status_code == 429)
+        _os.environ.pop("VERCEL", None)
+        for bad in ("", "abc", "0", "-5"):
+            _os.environ["SIGNUP_LIMIT_PER_HOUR"] = bad
+            check(f"unit: a wrong value {bad!r} keeps 100", LG.signup_cap() == 100)
+    finally:
+        for k, v in _saved.items():
+            if v is None:
+                _os.environ.pop(k, None)
+            else:
+                _os.environ[k] = v
+
     print(f"\n{passed} passed, {failed} failed")
     return failed == 0
 

@@ -17,6 +17,7 @@ shop, address and hour). Both carry `expires_at` for a TTL index.
 
 Not a router: server.login / login_2fa / join_program and auth_reset call it.
 """
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
@@ -128,11 +129,23 @@ def _hour() -> int:
     return int(_now().timestamp() // 3600)
 
 
+def signup_cap() -> int:
+    """SIGNUPS_PER_HOUR, unless a LOCAL server raises it with SIGNUP_LIMIT_PER_HOUR
+    (the e2e run signs up hundreds of test cards from 127.0.0.1). Never on Vercel."""
+    if os.environ.get("VERCEL"):
+        return SIGNUPS_PER_HOUR
+    try:
+        n = int(os.environ.get("SIGNUP_LIMIT_PER_HOUR") or 0)
+    except ValueError:
+        n = 0
+    return n if n > 0 else SIGNUPS_PER_HOUR
+
+
 def signup_allowed(tenant_id: str, ip: str) -> bool:
     if not ip or not tenant_id or _db is None:
         return True
     row = _db.signup_guard.find_one({"tenant_id": tenant_id, "ip": ip, "hour": _hour()}, {"_id": 0, "n": 1}) or {}
-    return int(row.get("n") or 0) < SIGNUPS_PER_HOUR
+    return int(row.get("n") or 0) < signup_cap()
 
 
 def check_signup(tenant_id: str, ip: str) -> None:
