@@ -3576,16 +3576,26 @@ def owner_hide_expired_banner(token_data: TokenData = Depends(require_role(["bus
     return state
 
 
+def _free_plan_switch_ok(environ=None) -> bool:
+    """The no-payment plan switch is for local testing only. On Vercel
+    (production and previews) a plan changes through payment
+    (/api/billing/checkout) or by the super admin (audit 2026-12-21: any
+    owner turned VIP for free)."""
+    env = os.environ if environ is None else environ
+    return not (env.get("VERCEL") or "").strip()
+
+
 @app.post("/api/owner/upgrade-plan")
 def owner_upgrade_plan(
     body: Dict[str, Any],
     token_data: TokenData = Depends(require_role(["business_owner"])),
 ):
-    """Self-serve plan switch (no Stripe — for testing or when Stripe isn't
-    configured). Owner picks silver/gold/vip; we flip their plan and mark
-    the subscription active. With Stripe configured, the proper flow is
-    /api/billing/checkout in api/features/billing.py — this endpoint is
-    the no-Stripe fallback so the UI is testable end-to-end."""
+    """Plan switch without payment — LOCAL TESTING ONLY (see
+    _free_plan_switch_ok). Online, the trial banner sends the owner to
+    /api/billing/checkout; without Stripe it says to contact FidClic."""
+    if not _free_plan_switch_ok():
+        raise HTTPException(status_code=403, detail="Le changement d'offre passe par le paiement en ligne. "
+                                                    "Écrivez-nous depuis « Support » pour changer d'offre.")
     target = _canonical_plan(body.get("plan"))
     if target not in CANONICAL_PLANS:
         raise HTTPException(status_code=400, detail="Pick silver, gold, or vip.")
@@ -4170,12 +4180,34 @@ def get_tenant(token_data: TokenData = Depends(require_role(["business_owner", "
             print(f"get_tenant: plan_features failed: {_e}")
     return t
 
+# What the owner may change through PUT /api/owner/tenant: the shop's contact
+# details, nothing else (audit 2026-12-21). The plan changes through payment,
+# the link name through Lien d'inscription (its own checks), the stores
+# through Établissements, the status through the super admin.
+TENANT_CONTACT_FIELDS = {"name": 120, "address": 300, "phone": 40, "website": 300}
+
+
 @app.put("/api/owner/tenant")
-def update_tenant(req: Tenant, token_data: TokenData = Depends(require_role(["business_owner"]))):
-    if req.id != token_data.tenant_id:
+def update_tenant(body: Dict[str, Any], token_data: TokenData = Depends(require_role(["business_owner"]))):
+    if body.get("id") not in (None, "", token_data.tenant_id):
         raise HTTPException(status_code=403, detail="Forbidden")
-    db.tenants.update_one({"id": token_data.tenant_id}, {"$set": req.model_dump()})
-    return req.model_dump()
+    changes: Dict[str, str] = {}
+    for field, most in TENANT_CONTACT_FIELDS.items():
+        if field not in body or body[field] is None:
+            continue
+        value = body[field]
+        if not isinstance(value, str):
+            raise HTTPException(status_code=400, detail=f"« {field} » doit être un texte.")
+        value = value.strip()
+        if len(value) > most:
+            raise HTTPException(status_code=400, detail=f"« {field} » : {most} caractères au plus.")
+        if field == "name" and not value:
+            raise HTTPException(status_code=400, detail="Le nom ne peut pas être vide.")
+        changes[field] = value
+    if changes:
+        db.tenants.update_one({"id": token_data.tenant_id}, {"$set": changes})
+    t = db.tenants.find_one({"id": token_data.tenant_id}, {"_id": 0, "id": 1, "slug": 1, **{f: 1 for f in TENANT_CONTACT_FIELDS}}) or {}
+    return t
 
 # The fields the customer-list pages actually read (Clients legacy table, CSV
 # export, campaign composer, analytics). Everything else on the document —
@@ -7055,7 +7087,13 @@ def get_join_info(slug: str, store: Optional[str] = None):
         t["privacy_public"] = public_view({**t, "name": _st.get("name") or t.get("name")} if _st else t)
     except Exception:
         pass
-    return t
+    # Public: anyone with the link reads this. Only what the signup page
+    # shows — never the shop's payment, PIN, SIRET or team fields (audit
+    # 2026-12-21: the whole tenant record went out).
+    return {k: t.get(k) for k in JOIN_INFO_FIELDS if k in t}
+
+
+JOIN_INFO_FIELDS = ("id", "slug", "name", "signups_closed", "privacy_public")
 
 # kept for older imports; the list itself lives in services/sources.py
 ALLOWED_ACQUISITION_SOURCES = {"instagram", "facebook", "whatsapp", "tiktok", "google", "qr_store", "website", "autre"}
@@ -13587,7 +13625,8 @@ def get_media(mid: str, raw: int = 0):
         raise HTTPException(status_code=404, detail="Image introuvable")
     mime, raw = got
     return Response(content=raw, media_type=mime,
-                    headers={"Cache-Control": "public, max-age=31536000, s-maxage=31536000, immutable"})
+                    headers={"Cache-Control": "public, max-age=31536000, s-maxage=31536000, immutable",
+                             **_MEDIA.SAFE_HEADERS})
 
 
 def _media_migrate_once() -> None:

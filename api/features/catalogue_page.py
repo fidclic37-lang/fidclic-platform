@@ -515,8 +515,9 @@ def get_image(image_id: str):
     img = _db.catalogue_images.find_one({"id": image_id})
     if not img:
         raise HTTPException(status_code=404, detail="Image introuvable")
+    from services.media import SAFE_HEADERS
     return Response(content=bytes(img["data"]), media_type=img.get("mime") or "image/jpeg",
-                    headers={"Cache-Control": "public, max-age=31536000, immutable"})
+                    headers={"Cache-Control": "public, max-age=31536000, immutable", **SAFE_HEADERS})
 
 
 # ---------------------------------------------------------------------------

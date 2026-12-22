@@ -36,6 +36,7 @@ export default function BillingBanner() {
   const [dismissed, setDismissed] = useState(false);
   const [upgrading, setUpgrading] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
+  const [notice, setNotice] = useState(null);
 
   // Poll on mount + every 5 minutes so the countdown stays fresh even if
   // the tab is left open all day.
@@ -79,16 +80,17 @@ export default function BillingBanner() {
       .catch(() => { /* kept hidden here; the account keeps it next time */ });
   };
 
+  // A plan changes through payment (audit 2026-12-21: the old free switch
+  // turned any shop VIP without paying). Stripe off → « écrivez-nous ».
   const handleUpgrade = async (plan) => {
     setUpgrading(true);
+    setNotice(null);
     try {
-      const res = await ownerAPI.upgradePlan(plan);
-      setTrial(res.data);
-      setShowPicker(false);
-      // Visual confirmation — fall through to the re-render where the
-      // banner disappears because subscription_status is now 'active'.
+      const res = await ownerAPI.billingCheckout(plan);
+      if (res.data?.url) window.location.href = res.data.url;
+      else setNotice(CONTACT_US);
     } catch (e) {
-      alert("Le changement d'offre n'a pas abouti : " + (e?.response?.data?.detail || e.message));
+      setNotice(e?.response?.status === 503 ? CONTACT_US : (e?.response?.data?.detail || e.message));
     } finally {
       setUpgrading(false);
     }
@@ -179,8 +181,9 @@ export default function BillingBanner() {
         <PlanPicker
           trial={trial}
           upgrading={upgrading}
+          notice={notice}
           onPick={handleUpgrade}
-          onClose={() => setShowPicker(false)}
+          onClose={() => { setShowPicker(false); setNotice(null); }}
         />
       )}
     </div>
@@ -194,7 +197,9 @@ export default function BillingBanner() {
 // by trial.available_plans which the trial-status endpoint already
 // ships — no extra request.
 // ───────────────────────────────────────────────────────────────────────────
-function PlanPicker({ trial, upgrading, onPick, onClose }) {
+const CONTACT_US = "Le paiement en ligne n'est pas encore ouvert. Pour changer d'offre, écrivez-nous depuis « Support » dans le menu.";
+
+function PlanPicker({ trial, upgrading, notice, onPick, onClose }) {
   // Franchise is on quote (no price): not a plan to pick here
   const plans = (trial.available_plans || []).filter((p) => Number(p.price) > 0);
   return (
@@ -282,12 +287,18 @@ function PlanPicker({ trial, upgrading, onPick, onClose }) {
                     fontSize: 13, fontWeight: 700,
                     opacity: upgrading ? 0.6 : 1,
                   }}>
-                  {isCurrent ? 'Offre actuelle' : upgrading ? 'Changement…' : `Choisir ${p.label || p.plan}`}
+                  {isCurrent ? 'Offre actuelle' : upgrading ? 'Ouverture du paiement…' : `Choisir ${p.label || p.plan}`}
                 </button>
               </div>
             );
           })}
         </div>
+        {notice && (
+          <p role="status" data-testid="plan-notice"
+             style={{ marginTop: 16, padding: '10px 14px', borderRadius: 12, background: '#FFF1DC', color: '#7A4A0A', fontSize: 13 }}>
+            {notice}
+          </p>
+        )}
 
       </div>
     </div>
