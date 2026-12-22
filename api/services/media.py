@@ -36,6 +36,14 @@ MIN_INLINE = 1024            # a tiny icon may stay inline; anything bigger move
 MEDIA_COLLECTIONS = ("card_templates", "campaigns", "push_notifications", "notifications", "signup_images")
 _DATA = re.compile(r"^data:(image/[a-zA-Z0-9.+-]+)(;[^,]*)?,(.*)$", re.S)
 _ID = re.compile(r"^[0-9a-f]{32}$")
+# Sent with every stored picture served from our own domain: a picture is
+# shown, never run. An SVG « logo » can carry a script; opened on its own at
+# app.fidclic.com it would read the login (audit 2026-12-21). sandbox +
+# default-src 'none' stop it; nosniff stops a browser guessing another type.
+SAFE_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
+}
 _db = None
 
 
