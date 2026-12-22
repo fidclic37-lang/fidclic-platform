@@ -437,6 +437,10 @@ def may(token, page: str, level: str = "edit", request=None) -> bool:
     return RANKV[level_in(perms, page, _store_of(request))] >= RANKV.get(level, 2)
 
 
+# Endpoints open only to these roles are owner-level: page rights never open them.
+OWNER_LEVEL = {"business_owner", "administrateur", "super_admin", "fidclic_team", "commercial"}
+
+
 def check(token, request, roles) -> Optional[bool]:
     """auth.require_role asks: True = allowed, False = refused (403 with the
     page's name), None = no say (the endpoint's role list decides, as before)."""
@@ -452,7 +456,15 @@ def check(token, request, roles) -> Optional[bool]:
     if is_common(path, method):              # the menu, the plan, one's own security
         # no page's right: an account on its role's template keeps the
         # endpoint's own role list (a staff account opened no support ticket)
-        return True if strict(user) else None
+        if not strict(user):
+            return None
+        # Common exempts from the PAGE rights, never from what only the owner
+        # and an administrateur may do (the till code, « cet appareil est la
+        # caisse »): there the endpoint's own role list decides (audit
+        # 2026-12-21 — a custom role set the shop's till code).
+        if token.role not in roles and not (set(roles) - OWNER_LEVEL):
+            return None
+        return True
     page = page_of(path)
     if page is None:
         return False if user.get("role") == CUSTOM_ROLE else None

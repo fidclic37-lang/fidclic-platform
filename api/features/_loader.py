@@ -39,6 +39,7 @@ MODULES = [
     "features.signup_agents",            # Lien d'inscription par employé (2026-10-16)
     "features.signup_verify",            # sign-up code by e-mail or SMS          # Super admin › remise à zéro (fresh start)
     "features.platform_security",
+    "features.login_guard",            # 5 wrong passwords → 1 h block; 100 signups / h / address (no router)
     "features.crm",
     "features.crm_pilotage",
     "features.crm_calls",

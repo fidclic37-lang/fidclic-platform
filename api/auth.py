@@ -240,6 +240,15 @@ def set_perm_check(fn):
 
 def require_role(roles: list[str], partial_ok: bool = False):
     async def role_checker(request: Request = None, token_data: TokenData = Depends(get_current_user_data)):
+        status = None
+        if token_data.role in TEAM_ROLES and _team_status is not None:
+            status = _team_status(token_data.email) or {}
+            # A role lowered, or a move to another shop, since this token was
+            # made: the old token's rights end now (audit 2026-12-21).
+            if status and not getattr(token_data, "view_by", None) and (
+                    ("role" in status and status.get("role") != token_data.role)
+                    or ("tenant_id" in status and (status.get("tenant_id") or None) != (token_data.tenant_id or None))):
+                raise HTTPException(status_code=401, detail="Votre accès a changé. Reconnectez-vous.")
         verdict = None
         if token_data.role in TEAM_ROLES and _perm_check is not None and request is not None:
             verdict = _perm_check(token_data, request, roles)
@@ -250,8 +259,7 @@ def require_role(roles: list[str], partial_ok: bool = False):
                 getattr(request.state, "perm_denied", None), request.method))
         if verdict is None and token_data.role not in roles:
             raise HTTPException(status_code=403, detail="Not enough permissions")
-        if token_data.role in TEAM_ROLES and _team_status is not None:
-            status = _team_status(token_data.email) or {}
+        if status is not None:
             if not status or status.get("active") is False:
                 raise HTTPException(status_code=401, detail="Ce compte a été désactivé.")
             if (not partial_ok and "staff" not in roles
