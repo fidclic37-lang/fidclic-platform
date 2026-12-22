@@ -7273,7 +7273,6 @@ def join_program(slug: str, req: JoinRequest, request: Request = None):
     _signup_ip = ""
     if request is not None:
         from features import login_guard as _LG
-        from features.security_page import _ip as _client_ip
         _signup_ip = _client_ip(request)
         _LG.check_signup(tid, _signup_ip)
     # An employee's own link or QR (/inscription/<compte>/e-marie): the word is
