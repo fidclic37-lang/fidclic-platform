@@ -185,6 +185,48 @@ def main():
     r = http("PUT", "/api/security/caisse/code", o1, headers=H, json={"on": False})
     check("the owner still sets the till code", r.status_code == 200)
 
+    # the security page of a custom role: its own activity and itself only;
+    # the owner and an administrateur still see the whole team (user, 2026-12-22)
+    tok("adm2@serious.test")                                  # a login of someone else in the journal
+    act = http("GET", "/api/security/activity", mem, headers=H)
+    by = {a.get("by") for a in (act.json().get("activity") or [])} if act.status_code == 200 else {"?"}
+    mem_name = "Me M"
+    check("the member's activity list shows only its own actions", act.status_code == 200 and by <= {mem_name})
+    ov = http("GET", "/api/security/overview", mem, headers=H).json()
+    team_emails = {m.get("email") for m in (ov.get("team") or [])}
+    check("the member's security page lists only itself in the team", team_emails <= {"mem1@serious.test"})
+    act_o = http("GET", "/api/security/activity", o1, headers=H).json().get("activity") or []
+    check("the owner still sees the others' activity", any(a.get("by") != mem_name for a in act_o) and len({a.get("by") for a in act_o}) > 1)
+    act_a = http("GET", "/api/security/activity", adm2, headers=H)
+    check("an administrateur still sees the others' activity",
+          act_a.status_code == 200 and len({a.get("by") for a in act_a.json().get("activity") or []}) > 1)
+    ov_a = http("GET", "/api/security/overview", adm2, headers=H).json()
+    check("an administrateur still lists the team", len(ov_a.get("team") or []) > 1)
+
+    # a custom role WITH the « Équipe » page: still only itself on the security page
+    r = http("POST", "/api/owner/team-access/roles", o1, headers=H,
+             json={"label": "Chef Test", "perms": {"scan": "edit", "team": "edit", "customers": "view"}})
+    key2 = r.json().get("role") if r.status_code == 200 else None
+    http("POST", "/api/owner/team-access/users", o1, headers=H, json={
+        "email": "mem2@serious.test", "role": key2, "password": PW, "first_name": "Chef", "last_name": "C",
+        "branch_ids": sids})
+    chef = tok("mem2@serious.test")
+    http("POST", "/api/owner/team-access/users", o1, headers=H, json={
+        "email": "stf3@serious.test", "role": "staff", "password": PW, "first_name": "Emp", "last_name": "E",
+        "branch_ids": sids[:1]})
+    tok("stf3@serious.test")                                   # the employé signs in: a line in the journal
+    act = http("GET", "/api/security/activity", chef, headers=H)
+    by2 = {a.get("by") for a in (act.json().get("activity") or [])} if act.status_code == 200 else {"?"}
+    check("a custom role with « Équipe » still sees only its own activity",
+          act.status_code == 200 and by2 <= {"Chef C"})
+    ov = http("GET", "/api/security/overview", chef, headers=H).json()
+    check("…and only itself in the security page's team list",
+          {m.get("email") for m in (ov.get("team") or [])} <= {"mem2@serious.test"})
+    act_o = http("GET", "/api/security/activity", o1, headers=H).json().get("activity") or []
+    check("…while the owner sees the employé's sign-in", any(a.get("by") == "Emp E" for a in act_o))
+    act_a = http("GET", "/api/security/activity", adm2, headers=H).json().get("activity") or []
+    check("…and so does the administrateur", any(a.get("by") == "Emp E" for a in act_a))
+
     from features import role_perms as RP
 
     class _Req:
