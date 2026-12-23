@@ -191,6 +191,18 @@ def reset_password(body: Dict[str, Any]):
     # they chose this password themselves — the forced-change flag is satisfied
     _db.cabinet_memberships.update_many({"user_email": row["email"]},
                                         {"$set": {"must_change_password": False}})
+    # A new password ends every open session (a thief's included), and lifts
+    # a block of too many wrong passwords (audit 2026-12-21).
+    try:
+        from features.security_page import revoke
+        revoke({"email": row["email"]})
+    except Exception as exc:            # noqa: BLE001
+        print(f"reset: sessions not ended ({exc})")
+    try:
+        from features import login_guard
+        login_guard.cleared(row["email"])
+    except Exception:
+        pass
     _audit("auth.reset_completed", actor=None, object_kind="user",
            object_id=row["email"])
     return {"ok": True}

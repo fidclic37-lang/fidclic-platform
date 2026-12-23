@@ -40,9 +40,11 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
-    # 35, not 20 (2026-10-22): the tests take ~4 min, but a slow runner once
-    # spent 17 min installing the browser and the job was cut at 20
-    timeout-minutes: 35
+    # 35, not 20 (2026-10-22): a slow runner once spent 17 min installing the
+    # browser and the job was cut at 20. 50, not 35 (2026-12-23): the suite
+    # itself now takes 29-31 min (430 tests, one worker), and a runner that
+    # spent 4 min on setup cut it at test 410 of 431 with nothing failing.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
 

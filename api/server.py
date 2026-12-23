@@ -2771,9 +2771,17 @@ def register(payload: Dict[str, Any], response: Response, request: Request = Non
 @app.post("/api/auth/login")
 def login(req: LoginRequest, response: Response, request: Request = None):
     user_dict = db.users.find_one({"email": req.email.strip().lower()})
+    # A shop's accounts: 5 wrong passwords → blocked one hour (features/
+    # login_guard). An unknown e-mail counts the same, so nothing tells which
+    # exist. FidClic's own team keeps its own rule (platform_security).
+    _lg = _login_guard() if not _platform_security().is_team(user_dict) else None
+    if _lg:
+        _lg.before(req.email)
     if not user_dict:
         log_audit("auth.login_failed", actor=req.email, actor_type="user",
                   request=request, meta={"reason": "unknown_email"})
+        if _lg:
+            _lg.failed(req.email)
         raise HTTPException(status_code=400, detail="Incorrect credentials")
     user = UserInDB(**user_dict)
     if not user.hashed_password:
@@ -2792,6 +2800,8 @@ def login(req: LoginRequest, response: Response, request: Request = None):
                   tenant_id=user.tenant_id, request=request,
                   meta={"reason": "bad_password"})
         _platform_security().on_bad_password(user_dict, request)
+        if _lg:
+            _lg.failed(req.email)
         raise HTTPException(status_code=400, detail="Incorrect credentials")
     if user_dict.get("active") is False:
         # Switched off by their responsable on Paramètres › Équipe & accès.
@@ -2799,7 +2809,14 @@ def login(req: LoginRequest, response: Response, request: Request = None):
                   tenant_id=user.tenant_id, request=request, meta={"reason": "inactive"})
         raise HTTPException(status_code=403,
                             detail="Ce compte a été désactivé. Contactez votre responsable.")
+    if _lg:
+        _lg.cleared(req.email)
     return finish_login(response, user_dict, request, "auth.login")
+
+
+def _login_guard():
+    from features import login_guard
+    return login_guard
 
 
 def _platform_security():
@@ -2859,11 +2876,18 @@ def login_2fa(req: TwoFactorLogin, response: Response, request: Request = None):
     if not user or user.get("active") is False:
         raise HTTPException(status_code=401, detail="Compte indisponible.")
     _platform_security().before_password(user, request)
+    _lg = _login_guard() if not _platform_security().is_team(user) else None
+    if _lg:
+        _lg.before(email)
     if not _SEC.check_second_factor(user, req.code):
         log_audit("auth.login_failed", actor=email, actor_type="user", tenant_id=user.get("tenant_id"),
                   request=request, meta={"reason": "bad_2fa_code"})
         _platform_security().on_bad_password(user, request)      # a wrong code counts like a wrong password
+        if _lg:
+            _lg.failed(email)
         raise HTTPException(status_code=400, detail="Code incorrect.")
+    if _lg:
+        _lg.cleared(email)
     log_audit("auth.login", actor=email, actor_type="user", tenant_id=user.get("tenant_id"),
               request=request, meta={"role": user.get("role"), "2fa": True})
     _platform_security().record_success(user, request, "2fa")
@@ -2922,6 +2946,13 @@ def get_me(token_data: TokenData = Depends(get_current_user_data), response: Res
     of someone else's account, it has its own short life and its own renewal
     (lib/api.renewView). Sliding it here would quietly make it permanent."""
     user = db.users.find_one({"email": token_data.email}) or {}
+    # A role lowered or a shop changed since the token was made: sign in again
+    # rather than slide the old role for another month (audit 2026-12-21).
+    if (user and not getattr(token_data, "view_by", None)
+            and (user.get("role") != token_data.role or (user.get("tenant_id") or None) != (token_data.tenant_id or None))):
+        raise HTTPException(status_code=401, detail="Votre accès a changé. Reconnectez-vous.")
+    if user and user.get("active") is False and not getattr(token_data, "view_by", None):
+        raise HTTPException(status_code=401, detail="Ce compte a été désactivé.")
     tenant = db.tenants.find_one({"id": token_data.tenant_id}) if token_data.tenant_id else None
     # A shop the super admin created: its owner accepts the CGU / DPA on
     # the first login (features/onboarding.accept_terms). Never for the
@@ -2973,8 +3004,24 @@ def _team_identity(user: Dict[str, Any]) -> Dict[str, Any]:
         return {}
 
 @app.post("/api/auth/logout")
-def logout(response: Response):
+def logout(response: Response, request: Request = None):
+    """« Se déconnecter »: the session ends on the server too, so a copy of the
+    token (another tab, a stolen cookie) stops working at once — not only the
+    cookie of this browser (audit 2026-12-21). Never for a « Accéder au
+    compte » token: that is the super admin's view, not this account's session."""
     response.delete_cookie("access_token", path="/")
+    try:
+        import jwt as _jwt
+        from auth import _secret, ALGORITHM as _ALG
+        h = (request.headers.get("authorization") or "") if request is not None else ""
+        raw = h[7:] if h.startswith("Bearer ") else (request.cookies.get("access_token") if request is not None else None)
+        if raw:
+            p = _jwt.decode(raw, _secret(), algorithms=[_ALG])
+            if p.get("sid") and p.get("sub") and not (p.get("view_only") or p.get("act_by")):
+                from features import security_page as _SEC
+                _SEC.revoke({"email": p["sub"], "sid": p["sid"]})
+    except Exception:
+        pass                        # an expired or broken token: nothing to end
     return {"message": "Logged out"}
 
 # ========================
@@ -7220,6 +7267,14 @@ def join_program(slug: str, req: JoinRequest, request: Request = None):
     if not t:
         raise HTTPException(status_code=404, detail="Tenant not found")
     tid = t["id"]
+    # 100 new cards per hour per internet address and shop (user, 2026-12-22):
+    # a shop's wifi carries many real customers, a script making fake cards
+    # stops there. The merchant API (no request) answers to its own limits.
+    _signup_ip = ""
+    if request is not None:
+        from features import login_guard as _LG
+        _signup_ip = _client_ip(request)
+        _LG.check_signup(tid, _signup_ip)
     # An employee's own link or QR (/inscription/<compte>/e-marie): the word is
     # read HERE, against this account — a word is never an id, and an archived
     # or unknown word brings no employee at all rather than someone else's
@@ -7457,6 +7512,8 @@ def join_program(slug: str, req: JoinRequest, request: Request = None):
         "ip": _client_ip(request),
     }
     db.customers.insert_one(cust_doc)
+    if _signup_ip:
+        _LG.count_signup(tid, _signup_ip)
     log_audit("gdpr.consent_given", actor=barcode_id, actor_type="customer",
               tenant_id=tid, target=cust_doc["id"], request=request,
               meta={"policy_version": cust_doc["consent"]["policy_version"]})

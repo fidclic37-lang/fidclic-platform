@@ -33,7 +33,7 @@ export default defineConfig({
   },
   webServer: {
     command: `${PY} scripts/dev_local.py`,
-    env: { PORT: String(PORT), E2E_OFFLINE: '1' },
+    env: { PORT: String(PORT), E2E_OFFLINE: '1', SIGNUP_LIMIT_PER_HOUR: '100000' },
     url: `http://localhost:${PORT}/login`,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

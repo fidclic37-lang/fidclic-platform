@@ -165,7 +165,8 @@ def status_of(email: str) -> Optional[Dict[str, Any]]:
     u = _db.users.find_one({"email": email}, {"_id": 0, "role": 1, "tenant_id": 1, "branch_ids": 1, "active": 1})
     if not u:
         return None
-    return {"active": u.get("active", True) is not False, "scope": scope_of(u)}
+    return {"active": u.get("active", True) is not False, "scope": scope_of(u),
+            "role": u.get("role"), "tenant_id": u.get("tenant_id")}
 
 
 def role_label(user: Dict[str, Any]) -> str:
@@ -595,6 +596,14 @@ def update_user(uid: str, body: UserUpdate, token: TokenData = Depends(require_r
     if unset_switch:
         unset["can_switch_store"] = ""      # back to what the role says
     _db.users.update_one({"email": u["email"]}, {"$set": sets, **({"$unset": unset} if unset else {})})
+    if role != u.get("role") or (custom or None) != (u.get("custom_role") or None):
+        # Another role: every open session ends now, so the old role's rights
+        # go with it (audit 2026-12-21). A rename or a new store keeps them.
+        try:
+            from features.security_page import revoke
+            revoke({"email": u["email"]})
+        except Exception:
+            pass
     _audit("team.user_updated", token, u["email"])
     return _payload(token, request)
 
@@ -609,6 +618,13 @@ def set_status(uid: str, body: StatusIn, token: TokenData = Depends(require_role
                request: Request = None):
     _, _, u, _ = _target(token, request, uid)
     _db.users.update_one({"email": u["email"]}, {"$set": {"active": bool(body.active), "updated_at": _now()}})
+    if not body.active:
+        # Switched off: every device is signed out now, /me included (audit 2026-12-21).
+        try:
+            from features.security_page import revoke
+            revoke({"email": u["email"]})
+        except Exception:
+            pass
     return _payload(token, request)
 
 
