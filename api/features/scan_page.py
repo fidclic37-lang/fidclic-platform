@@ -229,7 +229,7 @@ def applicables(tenant_id: str, cust: Dict[str, Any], tpl: Dict[str, Any]) -> Li
     from features import loyalty_card as LC
     out: List[Dict[str, Any]] = []
     for o in core._offers_active_for(tenant_id, cust["id"]):
-        if o.get("used"):                       # « Offre utilisée » — once per client
+        if o.get("used"):                       # « Offre utilisée » — a one-time offer already used
             continue
         # The helper answers what the till reads; the figures behind « -20 % »
         # live on the campaign itself, and the page needs them to take the

@@ -110,6 +110,7 @@ def main():
         ({"all_day": False}, "heures manquantes"),
         ({"all_day": False, "time_from": "19:00", "time_to": "17:00"}, "fin avant début (heures)"),
         ({"all_day": False, "time_from": "25:00", "time_to": "26:00"}, "heure impossible"),
+        ({"usage": "twice"}, "utilisation inconnue"),
     ]
     for offer, why in bad:
         r = compose(kind="offre", offer=offer)
@@ -131,6 +132,23 @@ def main():
     c5 = db.campaigns.find_one({"id": r.json()["id"]})
     check("« Toute la journée » ignores any hours sent", r.status_code == 200 and c5["offer"]["time_from"] is None)
     check("« -5 € »", K.discount_label(c5["offer"]) == "-5 €")
+    # « Une fois / À chaque visite » (user, 2026-12-23)
+    check("an offer that does not say how often: nothing added to its terms, used once",
+          c5["offer"]["usage"] is None and "valable" not in (K.terms_label(c5) or "") and not K.every_visit(c5))
+    for usage, words in (("once", "valable une fois"), ("every_visit", "valable à chaque visite")):
+        r = compose(kind="offre", offer={"discount_type": "percent", "discount_value": 10, "usage": usage,
+                                         "end_date": iso(today + dt.timedelta(days=7))})
+        cu = db.campaigns.find_one({"id": r.json()["id"]})
+        check(f"« {words} » is kept and said in the terms", cu["offer"]["usage"] == usage
+              and K.terms_label(cu).endswith(words) and K.every_visit(cu) is (usage == "every_visit"))
+    r = compose(kind="offre", draft=True, offer={"discount_type": "percent", "discount_value": 10, "usage": "every_visit",
+                                                 "end_date": iso(today + dt.timedelta(days=7))})
+    d = http("GET", f"/api/owner/campaigns/drafts/{r.json()['id']}")
+    check(f"a draft reopened keeps the choice ({d.status_code})", ((d.json() or {}).get("offer") or {}).get("usage") == "every_visit")
+    r = compose(kind="configurer", title="Un café offert", offer={"usage": "every_visit", "end_date": iso(today + dt.timedelta(days=7))})
+    check("« Configurer une offre » has the choice too",
+          db.campaigns.find_one({"id": r.json()["id"]})["offer"]["usage"] == "every_visit")
+    db.campaigns.delete_many({"id": {"$nin": [c["id"], c5["id"]]}})
 
     print("\n2. Événement, Nouveauté")
     check("an event needs its day", compose(kind="evenement", event={"place": "Ici"}).status_code == 400)

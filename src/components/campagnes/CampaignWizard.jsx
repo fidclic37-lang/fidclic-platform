@@ -48,6 +48,12 @@ const Toggle = ({ on, onChange, label }) => (
   </button>
 );
 
+// how often one client may use the offer: [key, label, what it means]
+const USAGES = [
+  ['once', 'Une fois', "Chaque client en profite une seule fois."],
+  ['every_visit', 'À chaque visite', "Le client en profite à chaque passage, jusqu'à la fin de l'offre."],
+];
+
 export const emptyState = (kind) => ({
   kind, title: '', message: '', details: '', image: '', link: '',
   // Nothing is chosen for them: « % » used to sit in the field before the
@@ -55,7 +61,8 @@ export const emptyState = (kind) => ({
   // until they noticed (user, 2026-10-15).
   // « Sur la carte jusqu'au » is always asked, a week ahead to start with (user,
   // 2026-10-20) — no hidden 30 days. An offer's end date is that day.
-  offer: { discount_type: null, discount_value: '', start_date: '', end_date: addDays(todayYmd(), 7), all_day: true, time_from: '17:00', time_to: '19:00' },
+  offer: { discount_type: null, discount_value: '', start_date: '', end_date: addDays(todayYmd(), 7), all_day: true, time_from: '17:00', time_to: '19:00',
+    usage: 'once' },   // one client: once, or at each visit while it lasts (user, 2026-12-23)
   event: { date: '', time: '', place: '' },
   defi: { target: '3', end_date: '', count_mode: 'per_day', reward: '', reward_valid_days: '30' },
   audience: { mode: 'all', segment: '', customer_ids: [], km: 5, filters: { active: false, inactive: false, new: false, min_points: null } },
@@ -253,7 +260,8 @@ export default function CampaignWizard({ initial, startStep = 1, page, onClose, 
       const v = s.kind === 'offre' ? String(o.discount_value ?? '').replace(',', '.') : '';
       b.offer = { discount_type: v ? o.discount_type : null, discount_value: v ? Number(v) : null,
         start_date: o.end_date ? (o.start_date || today) : (o.start_date || null), end_date: o.end_date || null,
-        all_day: o.all_day, time_from: o.all_day ? null : o.time_from, time_to: o.all_day ? null : o.time_to };
+        all_day: o.all_day, time_from: o.all_day ? null : o.time_from, time_to: o.all_day ? null : o.time_to,
+        usage: o.usage || 'once' };
     } else if (s.kind === 'evenement') {
       b.event = { date: s.event.date, time: s.event.time || null, place: s.event.place || null };
     } else if (s.kind === 'defi') {
@@ -315,6 +323,7 @@ export default function CampaignWizard({ initial, startStep = 1, page, onClose, 
       const bits = [];
       if (o.end_date) bits.push(`Du ${dayShort(o.start_date || today)} au ${dayShort(o.end_date)}`);
       if (!o.all_day) bits.push(`${hh(o.time_from)}–${hh(o.time_to)}`);
+      bits.push(o.usage === 'every_visit' ? 'À chaque visite' : 'Une fois par client');
       if (v) bits.push(o.discount_type === 'percent' ? `Réduction en pourcentage : ${v}%` : `Réduction : ${v} €`);
       return bits.join(' · ');
     }
@@ -485,6 +494,19 @@ export default function CampaignWizard({ initial, startStep = 1, page, onClose, 
               {days ? `Cette offre sera valable pendant ${days} jour${days > 1 ? 's' : ''}${o.all_day ? '' : `, de ${hh(o.time_from)} à ${hh(o.time_to)}`}.`
                 : 'Sans dates, l\'offre reste 30 jours sur la carte de vos clients.'}
             </p>
+          </div>
+          <div className="mt-4" role="radiogroup" aria-label="Utilisation de l'offre">
+            <Label>Utilisation de l'offre</Label>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {USAGES.map(([k, l, hint]) => (
+                <button key={k} type="button" role="radio" aria-checked={(o.usage || 'once') === k} onClick={() => setIn('offer', { usage: k })}
+                        className={`rounded-xl border px-4 py-3 text-left ${
+                          (o.usage || 'once') === k ? 'border-[#2F6BFF] bg-[#F1F6FF]' : 'border-[#E2E8F0] bg-[#F8FAFC]'}`}>
+                  <span className={`block text-[14px] font-semibold ${(o.usage || 'once') === k ? 'text-[#1463FF]' : 'text-[#0B1C3F]'}`}>{l}</span>
+                  <span className="mt-0.5 block text-[12.5px] text-[#64748B]">{hint}</span>
+                </button>
+              ))}
+            </div>
           </div>
         </>
       )}

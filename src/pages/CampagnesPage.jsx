@@ -172,7 +172,8 @@ export default function CampagnesPage() {
         visibleUntil: d.visible_until || st.visibleUntil });
       if (d.offer) st.offer = { ...st.offer, ...d.offer, discount_type: d.offer.discount_type || null,   // a saved offer with no type keeps none
         discount_value: d.offer.discount_value ?? '', start_date: d.offer.start_date || '', end_date: d.offer.end_date || '',
-        time_from: d.offer.time_from || '17:00', time_to: d.offer.time_to || '19:00' };
+        time_from: d.offer.time_from || '17:00', time_to: d.offer.time_to || '19:00',
+        usage: d.offer.usage || 'once' };
       if (d.event) st.event = { date: d.event.date || '', time: d.event.time || '', place: d.event.place || '' };
       if (d.defi) st.defi = { ...d.defi, target: String(d.defi.target), reward_valid_days: String(d.defi.reward_valid_days) };
       const sp = d.audience_spec;

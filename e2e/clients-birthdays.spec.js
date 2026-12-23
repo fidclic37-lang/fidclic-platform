@@ -57,7 +57,11 @@ test('the number on the filter is the number of the list, whatever was searched'
   expect(n).toBeGreaterThan(0);
   await page.goto('/dashboard/customers?q=birthdays&hl=birthdays');
   await expect(box(page)).toHaveValue('birthdays', SETTLE);
-  await expect(listTotal(page)).toHaveText(/^0/, SETTLE);
+  // the search reads « birthdays » as the segment since 2026-12-10: the same clients
+  await expect(listTotal(page)).toHaveText(new RegExp(`^${n}\\b`), SETTLE);
+  await box(page).fill('Zzz Personne');
+  await expect(page.getByTestId('clients-empty')).toContainText('« Zzz Personne »', SETTLE);
+  await expect(listTotal(page)).toHaveText(/^0/);
   await chip(page).click();
   await expect(box(page)).toHaveValue('');
   await expect(listTotal(page)).toHaveText(new RegExp(`^${n}\\b`), SETTLE);
