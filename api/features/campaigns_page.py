@@ -80,6 +80,8 @@ def init(db):
         # who already has a campaign (a retried send), and the words they got (the Wallet pass)
         db.push_notifications.create_index([("campaign_id", 1), ("customer_id", 1)])
         db.campaigns.create_index([("tenant_id", 1), ("send_key", 1)])
+        # each recipient's own clicks on a campaign (server.track_offer_click)
+        db.campaign_clicks.create_index([("campaign_id", 1), ("customer_id", 1)], unique=True)
     except Exception:
         pass
 
@@ -472,6 +474,7 @@ def campaign_detail(campaign_id: str, request: Request = None,
                  "window_days": W.campaign_days(c), "open_window_h": OPEN_WINDOW_H}
         from features import temoin as T
         stats["temoin"] = T.campaign_block(tid, c, at)
+        stats["clicks_by_client"] = _clicks_by_client(tid, c["id"], set(ids))
     _, until = K.window(c) if sent_at else (None, None)
     st = row["status"]
     # To whom, by name, and by whom (user, 2026-10-20: « campaign ki details mein
@@ -501,6 +504,25 @@ def campaign_detail(campaign_id: str, request: Request = None,
 
 
 RECIPIENTS_SHOWN = 50
+CLICKERS_SHOWN = 50
+
+
+def _clicks_by_client(tid: str, campaign_id: str, recipients: set) -> List[Dict[str, Any]]:
+    """« Qui a cliqué » (user, 2026-12-23: « ek client ne ek campaign pe kitne
+    clicks kiye ye bhi pta hona chahiye, it will help to know ki kis client pr
+    kaisa campaign works »): each recipient who clicked, how many times, most
+    first. Only recipients are ever counted (server.track_offer_click)."""
+    rows = [r for r in _db.campaign_clicks.find({"tenant_id": tid, "campaign_id": campaign_id},
+                                                {"_id": 0, "customer_id": 1, "clicks": 1, "last_at": 1})
+            if r.get("customer_id") in recipients]
+    rows.sort(key=lambda r: (-int(r.get("clicks") or 0), str(r.get("customer_id"))))
+    rows = rows[:CLICKERS_SHOWN]
+    names = {p["id"]: p for p in _db.customers.find({"tenant_id": tid, "id": {"$in": [r["customer_id"] for r in rows]}},
+                                                    {"_id": 0, "id": 1, "name": 1, "barcode_id": 1})}
+    return [{"id": r["customer_id"], "name": (names.get(r["customer_id"]) or {}).get("name") or "Client supprimé",
+             "barcode_id": (names.get(r["customer_id"]) or {}).get("barcode_id"),
+             "clicks": int(r.get("clicks") or 0),
+             "last_at": (d.isoformat() if (d := _aware(r.get("last_at"))) else None)} for r in rows]
 
 
 def _fold(s: Any) -> str:

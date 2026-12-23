@@ -42,11 +42,19 @@ app.mount("/assets", StaticFiles(directory=os.path.join(DIST, "assets")), name="
 @app.middleware("http")
 async def spa_fallback(request: Request, call_next):
     path = request.url.path
-    if not path.startswith("/api/") and not path.startswith("/assets/"):
-        candidate = os.path.join(DIST, path.lstrip("/"))
-        if path != "/" and os.path.isfile(candidate):
-            return FileResponse(candidate)
-        return FileResponse(os.path.join(DIST, "index.html"))
+    if not path.startswith("/api/"):
+        # the pages' real headers, CSP included (vercel.json, from
+        # services/security_headers): the browser tests run under them
+        from services import security_headers as _SH
+        if path.startswith("/assets/"):
+            response = await call_next(request)
+        else:
+            candidate = os.path.join(DIST, path.lstrip("/"))
+            response = FileResponse(candidate if path != "/" and os.path.isfile(candidate)
+                                    else os.path.join(DIST, "index.html"))
+        for k, v in _SH.page_headers().items():
+            response.headers[k] = v
+        return response
     return await call_next(request)
 
 

@@ -131,6 +131,19 @@ export default function CampaignDetail({ id, onClose, onEdit, onCancel, onDelete
                     <Stat icon={Euro} tone={['#FFF1DC', '#F59E0B']} value={eur(st.revenue)} label="CA généré" hint={`en ${st.window_days} jours`} wide />
                   </div>
                   <CameBy by={st.came_by} days={st.window_days} />
+                  {st.clicks_by_client?.length > 0 && (
+                    <div className="mt-3 rounded-xl border border-[#E6EEFB] bg-white px-3.5 py-3" data-testid="clicks-by-client">
+                      <p className="mb-1.5 text-[12.5px] font-semibold uppercase tracking-wide text-[#64748B]">Qui a cliqué</p>
+                      <span className="flex flex-wrap gap-1.5">
+                        {st.clicks_by_client.map((p) => (
+                          <span key={p.id} className="rounded-full bg-[#F1EAFF] px-2.5 py-1 text-[12.5px] font-medium text-[#0B1C3F]">
+                            <span translate="no" className="notranslate">{p.name}</span>
+                            <span className="ml-1 text-[#7C3AED]">{nf(p.clicks)} clic{p.clicks > 1 ? 's' : ''}</span>
+                          </span>
+                        ))}
+                      </span>
+                    </div>
+                  )}
                   {st.temoin && <div className="mt-3"><TemoinResult t={st.temoin} what="cette campagne" /></div>}
                 </div>
               )}

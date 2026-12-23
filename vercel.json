@@ -89,6 +89,27 @@
           "value": "noindex, nofollow"
         }
       ]
+    },
+    {
+      "source": "/((?!api/).*)",
+      "headers": [
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "SAMEORIGIN"
+        },
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=31536000; includeSubDomains"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' 'sha256-S8zb+2mi+KBN3UH1v70hFfqv9VWhVYKB3N9Y2YD1orc=' 'sha256-y0zXXNNGX5XCwKLTCxHhn44QMFA1WurYIhOr9kl2eIE=' https://accounts.google.com https://appleid.cdn-apple.com https://unpkg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com https://accounts.google.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' data: blob: https://accounts.google.com https://translate.googleapis.com; frame-src 'self' blob: https://accounts.google.com https://appleid.apple.com; worker-src 'self' blob:; manifest-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self' https://appleid.apple.com; frame-ancestors 'self'; report-uri /api/csp-report"
+        }
+      ]
     }
   ],
   "functions": {

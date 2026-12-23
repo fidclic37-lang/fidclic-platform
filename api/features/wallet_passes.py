@@ -570,10 +570,10 @@ def _fetch_image(src: Optional[str]) -> Optional[bytes]:
             miss = _MISSED.get(src)
             if miss and time.time() - miss < 300:            # a dead link is not waited for again
                 return None
-            try:
-                with urllib.request.urlopen(src, timeout=4) as r:  # noqa: S310 — merchant-provided image URL
-                    data = r.read()
-            except Exception:
+            # a merchant-typed link: never an inside address (services/safe_fetch)
+            from services import safe_fetch as _SF
+            data = _SF.fetch(src)
+            if data is None:
                 _MISSED[src] = time.time()
                 _trim(_MISSED, 64)
                 return None

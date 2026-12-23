@@ -97,12 +97,14 @@ const JoinQRPoster = ({ joinUrl, businessName }) => {
   const print = () => {
     const w = window.open('', '_blank');
     if (!w) return alert("Activez les pop-ups pour imprimer l'affiche.");
+    // the shop's name is its owner's text: never HTML in the poster (audit 2026-12-21)
+    const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     w.document.write(`
       <!DOCTYPE html>
       <html lang="fr">
       <head>
         <meta charset="utf-8" />
-        <title>Affiche FidClic — ${businessName || ''}</title>
+        <title>Affiche FidClic — ${esc(businessName || '')}</title>
         <style>
           @page { size: A4 portrait; margin: 1cm; }
           body { font-family: -apple-system, system-ui, sans-serif; text-align: center; padding: 40px 20px; color: #171412; }
@@ -118,7 +120,7 @@ const JoinQRPoster = ({ joinUrl, businessName }) => {
         </style>
       </head>
       <body>
-        <h1>${businessName || 'Notre boutique'}</h1>
+        <h1>${esc(businessName || 'Notre boutique')}</h1>
         <div class="subtitle">Rejoignez notre programme de fidélité</div>
         <div class="qr-wrap" id="qrwrap">${posterRef.current?.querySelector('#poster-qr')?.innerHTML || ''}</div>
         <p class="invite">Scannez ce QR avec votre téléphone</p>
@@ -128,11 +130,14 @@ const JoinQRPoster = ({ joinUrl, businessName }) => {
           <li><b>3.</b> Remplissez votre nom — votre carte de fidélité est prête !</li>
         </ol>
         <p class="foot">Aucune application à télécharger · Vos données restent privées</p>
-        <script>setTimeout(() => { window.print(); window.close(); }, 250);<\/script>
       </body>
       </html>
     `);
     w.document.close();
+    // printed from here, not by a script tag inside the new window: the page's
+    // security policy (CSP, 2026-12-23) is the new window's too, and it runs
+    // no inline script
+    setTimeout(() => { try { w.focus(); w.print(); w.close(); } catch { /* window closed */ } }, 250);
   };
 
   return (

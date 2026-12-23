@@ -167,13 +167,19 @@ def claim_welcome_bonus(req: WelcomeBonusClaim):
     if rules_doc.get("welcome_bonus_only_first_visit", True) and customer.get("visits", 0) > 0:
         return {"claimed": False, "reason": "first_visit_only_violated"}
 
+    # The claim first, the points after: two racing claims, one credit (the
+    # claim's unique index lets only one through — audit 2026-12-21).
+    from pymongo.errors import DuplicateKeyError
+    try:
+        _db.welcome_bonus_claims.insert_one({
+            "tenant_id": tenant_id,
+            "customer_id": customer["id"],
+            "points": bonus,
+            "created_at": datetime.now(timezone.utc),
+        })
+    except DuplicateKeyError:
+        return {"claimed": False, "reason": "already_claimed", "credited": bonus}
     _db.customers.update_one({"id": customer["id"]}, {"$inc": {"points": bonus}})
-    _db.welcome_bonus_claims.insert_one({
-        "tenant_id": tenant_id,
-        "customer_id": customer["id"],
-        "points": bonus,
-        "created_at": datetime.now(timezone.utc),
-    })
     return {
         "claimed": True,
         "credited": bonus,

@@ -153,13 +153,23 @@
           // Manual recovery: if we have a last_card stored, give the
           // user a one-tap button to jump to it. This works EVEN if the
           // automatic failsafe failed for whatever reason.
+          // Buttons wired here, not with inline click handlers: the page's security
+          // policy (CSP, 2026-12-23) runs no inline event handler.
           if (trace.hasLastCard) {
-            html += '<button onclick="window.location.href=\'/card/\'+localStorage.getItem(\'fidelitour:last_card\')" style="background:#4F7A36;color:white;border:none;padding:8px 14px;border-radius:6px;font:inherit;cursor:pointer;font-weight:600">Open my card →</button>';
+            html += '<button data-hud="card" style="background:#4F7A36;color:white;border:none;padding:8px 14px;border-radius:6px;font:inherit;cursor:pointer;font-weight:600">Open my card →</button>';
           }
-          html += '<button onclick="window.location.reload()" style="background:#4A90E2;color:white;border:none;padding:8px 14px;border-radius:6px;font:inherit;cursor:pointer">Reload</button>';
-          html += '<button onclick="this.parentElement.parentElement.remove()" style="background:#57534E;color:white;border:none;padding:8px 14px;border-radius:6px;font:inherit;cursor:pointer">Close</button>';
+          html += '<button data-hud="reload" style="background:#4A90E2;color:white;border:none;padding:8px 14px;border-radius:6px;font:inherit;cursor:pointer">Reload</button>';
+          html += '<button data-hud="close" style="background:#57534E;color:white;border:none;padding:8px 14px;border-radius:6px;font:inherit;cursor:pointer">Close</button>';
           html += '</div>';
           div.innerHTML = html;
+          div.addEventListener('click', function (e) {
+            var b = e.target && e.target.closest ? e.target.closest('button[data-hud]') : null;
+            if (!b) return;
+            var what = b.getAttribute('data-hud');
+            if (what === 'card') window.location.href = '/card/' + localStorage.getItem('fidelitour:last_card');
+            else if (what === 'reload') window.location.reload();
+            else div.remove();
+          });
           if (document.body) document.body.appendChild(div);
           else document.addEventListener('DOMContentLoaded', function () { document.body.appendChild(div); });
         }

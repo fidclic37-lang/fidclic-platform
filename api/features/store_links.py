@@ -230,7 +230,11 @@ def put_home_store(customer_id: str, body: HomeStoreIn,
         from features import store_scope as S
         sc = S.resolve(token_data, requested="")
         mine = set(sc.allowed)
-        if target["id"] not in mine or (cust.get("branch_id") and cust["branch_id"] not in mine):
+        # A client with no store written signed up before the shop had
+        # stores: it is the main store's (store_scope._branch_values) — not a
+        # free client any administrateur may take (audit 2026-12-21).
+        current = cust.get("branch_id") or "main"
+        if target["id"] not in mine or current not in mine:
             raise HTTPException(status_code=403, detail="Cet établissement ne fait pas partie de votre accès.")
     if cust.get("branch_id") != target["id"]:
         _db.customers.update_one({"id": customer_id}, {"$set": {

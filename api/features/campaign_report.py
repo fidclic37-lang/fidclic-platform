@@ -409,6 +409,22 @@ def alerts(tid: str, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
+WHOLE_SHOP_ONLY = "Rapport réservé aux comptes de toute l'entreprise."
+
+
+def _whole_shop(token_data: TokenData) -> None:
+    """The report covers every store of the shop: its campaigns, their words
+    and their takings. An account limited to some stores does not read it
+    (audit 2026-12-21; user 2026-12-23: one report per store comes in its own
+    PR, until then a one-store account is refused)."""
+    if token_data.role == "business_owner":
+        return
+    from features import store_scope as S
+    sc = S.resolve(token_data, requested="")
+    if set(sc.all_ids) - set(sc.allowed):
+        raise HTTPException(status_code=403, detail=WHOLE_SHOP_ONLY)
+
+
 def _locked():
     raise HTTPException(status_code=403, detail={"code": "PLAN_LOCKED", "feature": "campaign_reports",
                                                  "message": "Le rapport mensuel des campagnes est inclus dans l'offre Pro AI."})
@@ -417,6 +433,7 @@ def _locked():
 @router.get("/api/owner/campaign-reports")
 def list_reports(token_data: TokenData = Depends(require_role(READERS, partial_ok=True))):
     tid = token_data.tenant_id
+    _whole_shop(token_data)
     s = settings(tid)
     today = _now().astimezone(PARIS).date()
     nxt = today.replace(day=s["day"]) if today.day < s["day"] else \
@@ -463,6 +480,7 @@ def generate_now(body: GenerateIn = None, token_data: TokenData = Depends(requir
 @router.get("/api/owner/campaign-reports/{month}")
 def get_report(month: str, token_data: TokenData = Depends(require_role(READERS, partial_ok=True))):
     tid = token_data.tenant_id
+    _whole_shop(token_data)
     if not plan_ok(tid):
         _locked()
     r = _db.campaign_reports.find_one({"tenant_id": tid, "month": month}, {"_id": 0})
@@ -476,6 +494,7 @@ def get_report(month: str, token_data: TokenData = Depends(require_role(READERS,
 @router.get("/api/owner/campaign-reports/{month}/pdf")
 def report_pdf(month: str, token_data: TokenData = Depends(require_role(READERS, partial_ok=True))):
     tid = token_data.tenant_id
+    _whole_shop(token_data)
     if not plan_ok(tid):
         _locked()
     r = _db.campaign_reports.find_one({"tenant_id": tid, "month": month}, {"_id": 0})

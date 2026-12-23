@@ -93,14 +93,53 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 
-# Setup CORS
+# Setup CORS — FidClic's own sites only (audit 2026-12-21: « * » with
+# credentials let any site make logged-in calls and read the answers). The app
+# calls /api from its own origin, so CORS is only for the FidClic sites; a
+# local server also answers localhost (Vite, tests).
+def _cors_origins() -> list:
+    out = ["https://app.fidclic.com", "https://fidclic.com", "https://www.fidclic.com"]
+    pub = (os.environ.get("PUBLIC_APP_URL") or "").strip().rstrip("/")
+    if pub.startswith("https://") and pub not in out:
+        out.append(pub)
+    return out
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins(),
+    allow_origin_regex=None if os.environ.get("VERCEL") else r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+class _SecurityHeaders:
+    """nosniff, SAMEORIGIN, HSTS and a CSP on every API answer, without
+    replacing one an answer sets itself (services/security_headers). Plain
+    ASGI: no extra task per request, unlike @app.middleware."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            return await self.app(scope, receive, send)
+        from services import security_headers as _SH
+
+        async def send_with(message):
+            if message.get("type") == "http.response.start":
+                raw = list(message.get("headers") or [])
+                have = {k.decode("latin-1").lower() for k, _ in raw}
+                for k, v in {**_SH.SAFE, "Content-Security-Policy": _SH.API_CSP}.items():
+                    if k.lower() not in have:
+                        raw.append((k.lower().encode("latin-1"), v.encode("latin-1")))
+                message = {**message, "headers": raw}
+            await send(message)
+        return await self.app(scope, receive, send_with)
+
+
+app.add_middleware(_SecurityHeaders)
 
 # Database Initialization — synchronous pymongo for Vercel serverless reliability
 MONGODB_URI = os.environ.get("MONGODB_URI", "")
@@ -2137,6 +2176,24 @@ def warm():
 
 # Health check endpoint for debugging
 _HEALTH_NO_CACHE = {"Cache-Control": "no-store"}
+
+
+@app.post("/api/csp-report", status_code=204)
+async def csp_report(request: Request):
+    """The browser tells us what the pages' CSP blocked (services/security_headers):
+    printed in the function's logs, nothing stored, at most 8 KB read."""
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > 8192:
+            return Response(status_code=413)
+    try:
+        rep = (json.loads(body or b"{}") or {}).get("csp-report") or {}
+        print("csp-report:", json.dumps({k: str(rep.get(k))[:200] for k in
+                                          ("document-uri", "violated-directive", "blocked-uri", "source-file", "line-number")})[:900])
+    except Exception:
+        pass
+    return Response(status_code=204)
 
 
 @app.get("/api/health")
@@ -11509,15 +11566,27 @@ def get_monthly_report(
 @app.post("/api/campaigns/{campaign_id}/track-click")
 def track_offer_click(campaign_id: str, customer_id: Optional[str] = None):
     """Called by wallet card / email when a recipient clicks the offer link."""
-    camp = db.campaigns.find_one({"id": campaign_id})
+    camp = db.campaigns.find_one({"id": campaign_id}, {"_id": 0, "id": 1, "tenant_id": 1, "recipient_ids": 1})
     if not camp:
         raise HTTPException(status_code=404, detail="Campaign not found")
+    # Only a client the campaign was sent to counts (audit 2026-12-21: anyone
+    # could push a campaign's clicks from 0 to 30 with no login). Every one of
+    # their clicks counts, and each client's own count is kept (user,
+    # 2026-12-23: « ek client ne ek campaign pe kitne clicks kiye ye bhi pta
+    # hona chahiye ») — the answer is the same either way, so nothing tells a
+    # stranger which ids are real.
+    if not customer_id or customer_id not in set(camp.get("recipient_ids") or []):
+        return {"status": "ok"}
+    now = datetime.now(timezone.utc)
+    mine = db.campaign_clicks.find_one_and_update(
+        {"campaign_id": campaign_id, "customer_id": customer_id},
+        {"$inc": {"clicks": 1}, "$set": {"last_at": now},
+         "$setOnInsert": {"tenant_id": camp.get("tenant_id"), "first_at": now}},
+        upsert=True, return_document=pymongo.ReturnDocument.AFTER, projection={"_id": 0, "clicks": 1})
     update = {"$inc": {"offer_clicks": 1}}
-    if customer_id:
-        # best-effort unique-click counting
-        if customer_id not in (camp.get("click_customer_ids") or []):
-            update["$addToSet"] = {"click_customer_ids": customer_id}
-            update["$inc"]["offer_clicks_unique"] = 1
+    if int((mine or {}).get("clicks") or 0) <= 1:          # this client's first click on it
+        update["$addToSet"] = {"click_customer_ids": customer_id}
+        update["$inc"]["offer_clicks_unique"] = 1
     db.campaigns.update_one({"id": campaign_id}, update)
     return {"status": "ok"}
 
@@ -11735,14 +11804,18 @@ def submit_review(req: ReviewSubmit, request: Request = None):
     if not req.customer_id and not req.barcode_id:
         raise HTTPException(status_code=400, detail="Provide customer_id or barcode_id")
 
-    q = {}
+    # Only the card's own phone (or the shop's login) may speak for a card
+    # (2026-10-09) — whichever way the page names it. Named by customer id the
+    # check used to be skipped, and the card page sends both (audit 2026-12-21).
+    barcode = (req.barcode_id or "").strip().upper()
     if req.customer_id:
-        q["id"] = req.customer_id
-    else:
-        # by card number: only the card's own phone may speak for it (2026-10-09)
-        _card_customer(req.barcode_id, request)
-        q["barcode_id"] = (req.barcode_id or "").strip().upper()
-    cust = db.customers.find_one(q)
+        by_id = db.customers.find_one({"id": req.customer_id}, {"_id": 0, "barcode_id": 1})
+        if not by_id or not by_id.get("barcode_id"):
+            raise HTTPException(status_code=403, detail="Cette carte ne peut pas laisser d'avis ici.")
+        if barcode and barcode != str(by_id["barcode_id"]).upper():
+            raise HTTPException(status_code=400, detail="Carte et client ne correspondent pas.")
+        barcode = str(by_id["barcode_id"]).upper()
+    cust = _card_customer(barcode, request)
     if not cust:
         raise HTTPException(status_code=404, detail="Customer not found")
 
@@ -12887,12 +12960,21 @@ def _paris_time(t: datetime) -> datetime:
 
 
 def _cron_ok(request: Request) -> None:
+    """Every /api/cron/* job. With no CRON_SECRET a job ran for anyone; on
+    Vercel it now does not run at all (audit 2026-12-21 — one call was ~15 000
+    database operations). A local server (tests, dev) still runs it bare."""
+    import hmac
+    secret = os.environ.get("CRON_SECRET") or CRON_SECRET
+    if not secret:
+        if os.environ.get("VERCEL"):
+            raise HTTPException(status_code=503, detail="CRON_SECRET non configuré.")
+        return
     provided = (
         request.headers.get("x-cron-secret")
         or (request.headers.get("authorization", "").replace("Bearer ", "") if request.headers.get("authorization") else "")
         or request.query_params.get("secret", "")
     )
-    if CRON_SECRET and provided != CRON_SECRET:
+    if not hmac.compare_digest(str(provided), str(secret)):
         raise HTTPException(status_code=401, detail="Invalid cron secret")
 
 
@@ -13053,14 +13135,7 @@ def run_daily_triggers(request: Request):
          away from their next reward.
       D. Drain scheduled_campaigns where run_at <= now and recurrence handling.
     """
-    # Auth check (lenient: allow empty secret in dev, require in prod)
-    provided = (
-        request.headers.get("x-cron-secret")
-        or (request.headers.get("authorization", "").replace("Bearer ", "") if request.headers.get("authorization") else "")
-        or request.query_params.get("secret", "")
-    )
-    if CRON_SECRET and provided != CRON_SECRET:
-        raise HTTPException(status_code=401, detail="Invalid cron secret")
+    _cron_ok(request)
     return daily_triggers_pass()
 
 
@@ -13377,13 +13452,7 @@ def run_monthly_report_dispatch(request: Request):
 
     Auth: same Bearer / X-Cron-Secret pattern as /cron/daily-triggers.
     """
-    provided = (
-        request.headers.get("x-cron-secret")
-        or (request.headers.get("authorization", "").replace("Bearer ", "") if request.headers.get("authorization") else "")
-        or request.query_params.get("secret", "")
-    )
-    if CRON_SECRET and provided != CRON_SECRET:
-        raise HTTPException(status_code=401, detail="Invalid cron secret")
+    _cron_ok(request)
     return monthly_report_pass()
 
 
