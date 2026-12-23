@@ -112,6 +112,40 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check("une remise en euros se soustrait aussi",
           scan(items=[{"item_id": "s-brush", "qty": 1}], apply="offer:camp2")["amount_paid"] == 20.0)
 
+    print("\n— une offre valable à chaque visite (2026-12-23) —")
+    db.customers.insert_one({"id": "c9", "tenant_id": "t1", "barcode_id": "FT-SAL009", "name": "Ali",
+                             "visits": 0, "points": 0, "tier": "bronze", "created_at": NOW})
+    camp9 = {"id": "camp9", "tenant_id": "t1", "name": "-10% à chaque visite", "status": "sent", "kind": "offre",
+             "sent_at": NOW - dt.timedelta(days=1), "recipient_ids": ["c9"],
+             "offer": {"discount_type": "percent", "discount_value": 10, "usage": "every_visit"}}
+    db.campaigns.insert_one(dict(camp9))
+    db.campaigns.insert_one({**camp9, "id": "camp9b", "name": "-10% une fois", "offer": {**camp9["offer"], "usage": "once"}})
+    offers9 = lambda: [a["id"] for a in SP.card(barcode="FT-SAL009", token_data=TD())["applicables"] if a["kind"] == "offer"]  # noqa: E731
+    check("avant la visite, les deux offres sont proposées", sorted(offers9()) == ["offer:camp9", "offer:camp9b"])
+    v1 = scan(barcode_id="FT-SAL009", items=[{"item_id": "s-coupe", "qty": 1}], apply="offer:camp9")
+    check("première visite : la remise est faite", v1["applied"]["ok"] is True and v1["amount_paid"] == 40.5)
+    check("sur le reçu, l'offre est utilisée pour CETTE visite",
+          {o["id"]: o["used"] for o in v1["offers_active"]} == {"camp9": True, "camp9b": False})
+    check("à la visite suivante elle est proposée de nouveau", "offer:camp9" in offers9())
+    v2 = scan(barcode_id="FT-SAL009", items=[{"item_id": "s-coupe", "qty": 1}], apply="offer:camp9")
+    check("deuxième visite : encore la remise", v2["applied"]["ok"] is True and v2["amount_paid"] == 40.5)
+    uses = list(db.offer_uses.find({"campaign_id": "camp9", "customer_id": "c9"}))
+    check("deux utilisations, chacune sur sa visite", len(uses) == 2
+          and {u["visit_id"] for u in uses} == {v1["visit_id"], v2["visit_id"]})
+    from fastapi import HTTPException
+    from features import custom_rules as CR
+    try:
+        CR.offer_used("t1", {"id": "c9"}, camp9)
+        twice = None
+    except HTTPException as e:
+        twice = e
+    check("deux fois pour la même visite : refusé", twice is not None and twice.status_code == 409 and "cette visite" in twice.detail)
+    scan(barcode_id="FT-SAL009", items=[{"item_id": "s-coupe", "qty": 1}], apply="offer:camp9b")
+    check("l'offre « une fois », utilisée, ne revient plus ; l'autre oui", offers9() == ["offer:camp9"])
+    db.campaigns.update_one({"id": "camp9"}, {"$set": {"offer.start_date": (NOW - dt.timedelta(days=5)).date().isoformat(),
+                                                       "offer.end_date": (NOW - dt.timedelta(days=2)).date().isoformat()}})
+    check("l'offre terminée n'est plus proposée", offers9() == [])
+
     print("\n— le montant tapé par le comptoir —")
     db.campaigns.insert_one({"id": "camp3", "tenant_id": "t1", "name": "-50%", "status": "sent",
                              "kind": "offre", "recipient_ids": ["c1"],

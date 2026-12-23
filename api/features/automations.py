@@ -3825,7 +3825,8 @@ class OfferUseIn(BaseModel):
 @router.post("/api/owner/offers/{campaign_id}/use")
 def use_offer(campaign_id: str, body: OfferUseIn,
               token_data: TokenData = Depends(require_role(["business_owner", "administrateur", "manager", "staff"]))):
-    """The till: the client used this offer now (once per offer and client)."""
+    """The till: the client used this offer now (once per offer and client, or
+    once per visit when the offer is valid at each one)."""
     tid = token_data.tenant_id
     cust = _db.customers.find_one({"id": body.customer_id, "tenant_id": tid, "deleted_at": None}, {"_id": 0})
     if not cust:

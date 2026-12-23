@@ -801,10 +801,21 @@ def near(tid: str, cust: Dict[str, Any], lat: float, lng: float, at: Optional[da
 
 
 def offer_used(tid: str, cust: Dict[str, Any], offer: Dict[str, Any], by: Optional[str] = None,
-               branch_id: Optional[str] = None) -> Dict[str, Any]:
-    """The till's « Offre utilisée »: once per offer and client."""
+               branch_id: Optional[str] = None, visit_id: Optional[str] = None) -> Dict[str, Any]:
+    """The till's « Offre utilisée »: once per offer and client — or once per
+    VISIT when the owner chose « À chaque visite » (user, 2026-12-23).
+    `visit_id`: the visit it is used on; without it, the client's latest."""
+    from features import campaign_kinds as K
     key = {"tenant_id": tid, "campaign_id": offer["id"], "customer_id": cust["id"]}
-    if _db.offer_uses.find_one(key):
+    if K.every_visit(offer):
+        if not visit_id:
+            last = _db.visits.find_one({"tenant_id": tid, "customer_id": cust["id"]}, {"_id": 0, "id": 1},
+                                       sort=[("visit_time", -1)])
+            visit_id = (last or {}).get("id")
+        key["visit_id"] = visit_id
+        if _db.offer_uses.find_one(key):
+            raise HTTPException(status_code=409, detail="Cette offre a déjà été utilisée pour cette visite.")
+    elif _db.offer_uses.find_one(key):
         raise HTTPException(status_code=409, detail="Cette offre a déjà été utilisée par ce client.")
     doc = {**key, "id": str(uuid.uuid4()), "offer_name": offer.get("name"), "used_at": _now(), "by": by,
            "branch_id": branch_id}

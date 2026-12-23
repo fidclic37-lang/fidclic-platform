@@ -5465,9 +5465,14 @@ def _paper_stamps_check(cust: dict, tenant_id: str, value: Any, current_visits: 
     return {"stamps": n, "visits": n * rule["per_stamp"]}
 
 
-def _offers_active_for(tenant_id: str, customer_id: str) -> List[Dict[str, Any]]:
+def _offers_active_for(tenant_id: str, customer_id: str,
+                       visit_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """The campaign offers valid for this client at this very moment — dates
-    and happy hours included (features/campaign_kinds.active_now)."""
+    and happy hours included (features/campaign_kinds.active_now).
+
+    « used »: a one-time offer, once used, stays used. One valid at each visit
+    is used only on the visit it was given on: pass `visit_id` once that visit
+    is written; before it (the scan page), the offer is free again."""
     try:
         from features import campaign_kinds as _K
         now_utc = datetime.now(timezone.utc)
@@ -5475,9 +5480,13 @@ def _offers_active_for(tenant_id: str, customer_id: str) -> List[Dict[str, Any]]
         for c in db.campaigns.find({"tenant_id": tenant_id, "status": "sent", "kind": {"$in": list(_K.OFFER_KINDS)},
                                     "recipient_ids": customer_id}, {"_id": 0}):
             if _K.active_now(c, now_utc):
-                # « Offre utilisée » (Nouvelle automatisation, 2026-10-11): once per client
-                used = db.offer_uses.find_one({"tenant_id": tenant_id, "campaign_id": c.get("id"),
-                                               "customer_id": customer_id}, {"_id": 0, "used_at": 1})
+                # « Offre utilisée » (Nouvelle automatisation, 2026-10-11): once
+                # per client, or once per visit (user, 2026-12-23)
+                key = {"tenant_id": tenant_id, "campaign_id": c.get("id"), "customer_id": customer_id}
+                every = _K.every_visit(c)
+                if every:
+                    key["visit_id"] = visit_id
+                used = None if every and not visit_id else db.offer_uses.find_one(key, {"_id": 0, "used_at": 1})
                 out.append({"id": c.get("id"), "title": c.get("name"), "label": _K.discount_label(c.get("offer")),
                             "terms": _K.terms_label(c), "used": bool(used)})
         return out
@@ -5526,7 +5535,7 @@ def scan_preview(barcode: str,
 
 
 def _apply_to_visit(choice: str, token_data: "TokenData", cust: dict,
-                    branch_id: Optional[str]) -> Dict[str, Any]:
+                    branch_id: Optional[str], visit_id: Optional[str] = None) -> Dict[str, Any]:
     """Hand over the one offer or reward the till picked, once the visit is
     written. A card or a balance completed by THIS visit is refused here: its
     reward is for the next visit (user, 2026-11-04, was on the spot 2026-10-13).
@@ -5542,7 +5551,7 @@ def _apply_to_visit(choice: str, token_data: "TokenData", cust: dict,
             if not camp:
                 return {"kind": "offer", "ok": False, "error": "Offre introuvable."}
             _CR.offer_used(token_data.tenant_id, cust, camp,
-                           by=getattr(token_data, "email", None), branch_id=branch_id)
+                           by=getattr(token_data, "email", None), branch_id=branch_id, visit_id=visit_id)
             return {"kind": "offer", "ok": True, "label": camp.get("name")}
         if kind == "card":
             out = redeem_reward(RedeemRewardRequest(customer_id=cust["id"]), token_data)
@@ -5882,7 +5891,7 @@ def _scan_visit_impl(req: "ScanRequest", token_data: "TokenData"):
 
     # The visit exists now, so the card counts it: what the till chose is
     # handed over against the figures of AFTER this visit.
-    applied = _apply_to_visit(req.apply, token_data, cust, req.branch_id) if req.apply else None
+    applied = _apply_to_visit(req.apply, token_data, cust, req.branch_id, _visit_id) if req.apply else None
 
     # ---- ALL OPTIONAL SIDE EFFECTS BELOW — wrapped, never block response ----
     # Parrainage — this may be the visit the referral was waiting for. Points
@@ -6118,7 +6127,7 @@ def _scan_visit_impl(req: "ScanRequest", token_data: "TokenData"):
         # and the offers valid right now — the till reminds the staff
         "defis_won": defis_won,
         "defi_rewards": _defi_rewards_of(cid),
-        "offers_active": _offers_active_for(token_data.tenant_id, cid),
+        "offers_active": _offers_active_for(token_data.tenant_id, cid, _visit_id),
         # Notification status — drives staff prompt to encourage enable.
         "notification_status": notification_status,
         # the « activer les notifications » QR the till shows is opened by the

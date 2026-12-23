@@ -41,6 +41,10 @@ KINDS = {"offre": "Offre spéciale", "nouveaute": "Nouveauté", "evenement": "É
 # no discount.
 OFFER_KINDS = ("offre", "configurer")
 LEGACY_LABEL = "Notification"
+# How often one client may use an offer while it lasts (user, 2026-12-23):
+# once, or once at each visit. An offer saved without it — sent before this, or
+# by a caller that does not say — is « once », as it always was.
+OFFER_USAGES = {"once": "valable une fois", "every_visit": "valable à chaque visite"}
 
 STATUS_LABELS = {"draft": "Brouillon", "scheduled": "Programmée", "sending": "En cours d'envoi",
                  "cancelled": "Annulée", "live": "En cours", "ended": "Terminée"}
@@ -55,6 +59,7 @@ class OfferIn(BaseModel):
     all_day: bool = True
     time_from: Optional[str] = None           # HH:MM
     time_to: Optional[str] = None
+    usage: Optional[str] = None               # once · every_visit (None = once)
 
 
 class EventIn(BaseModel):
@@ -177,7 +182,9 @@ def clean_offer(o: Optional[OfferIn], send_at: datetime) -> Optional[Dict[str, A
     """An Offre spéciale's terms. Everything optional but coherent."""
     if o is None:
         return None
-    out: Dict[str, Any] = {"discount_type": None, "discount_value": None}
+    if o.usage and o.usage not in OFFER_USAGES:
+        raise HTTPException(status_code=400, detail="Utilisation de l'offre invalide.")
+    out: Dict[str, Any] = {"discount_type": None, "discount_value": None, "usage": o.usage or None}
     if o.discount_type not in (None, "", "percent", "amount"):
         raise HTTPException(status_code=400, detail="Type de réduction invalide.")
     if o.discount_type:
@@ -329,6 +336,17 @@ def discount_label(o: Optional[Dict[str, Any]]) -> Optional[str]:
     return f"-{_money(v)} %" if o["discount_type"] == "percent" else f"-{_money(v)} €"
 
 
+def every_visit(c: Optional[Dict[str, Any]]) -> bool:
+    """This campaign's offer can be used again at each visit."""
+    return ((c or {}).get("offer") or {}).get("usage") == "every_visit"
+
+
+def usage_label(o: Optional[Dict[str, Any]]) -> Optional[str]:
+    """« valable une fois » / « valable à chaque visite » — only what the owner
+    chose: an older offer says nothing."""
+    return OFFER_USAGES.get((o or {}).get("usage"))
+
+
 def _fr_day(d: date) -> str:
     months = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
     return f"{d.day} {months[d.month - 1]}"
@@ -359,6 +377,8 @@ def terms_label(c: Dict[str, Any]) -> Optional[str]:
             parts.append(f"le {_fr_day(s)}" if s == e else f"du {_fr_day(s)} au {_fr_day(e)}")
         if hours_label(o):
             parts.append(hours_label(o))
+        if usage_label(o):
+            parts.append(usage_label(o))
     elif kind == "evenement":
         e = c.get("event") or {}
         if e.get("date"):
