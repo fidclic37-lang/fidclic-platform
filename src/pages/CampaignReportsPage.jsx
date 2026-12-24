@@ -195,7 +195,7 @@ export default function CampaignReportsPage() {
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
-  const load = useCallback(() => ownerAPI.campaignReports().then(({ data }) => setD(data)).catch(() => setErr('Rapports indisponibles.')), []);
+  const load = useCallback(() => ownerAPI.campaignReports().then(({ data }) => setD(data)).catch((e) => setErr(typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : 'Rapports indisponibles.')), []);
   useEffect(() => { load(); }, [load]);
   // `cg`: the Campagnes canvas and top bar (index.css, main:has(.cg)).
   if (!d) return <div className="cg flex min-h-[40vh] items-center justify-center text-[#64748B]"><Loader2 className="animate-spin" /></div>;

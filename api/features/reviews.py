@@ -2,7 +2,7 @@
 Reviews & Ratings — additive feature module.
 
 Status: ✅ Implemented.
-Mounts at: /api/customer/reviews and /api/owner/reviews/*
+Mounts at: /api/owner/reviews/* (customers write via /api/public/reviews)
 Collection: `reviews`
 
 A customer leaves a 1–5 star review with optional text after a visit.
@@ -40,86 +40,16 @@ def init(db):
         pass
 
 
-class ReviewSubmit(BaseModel):
-    tenant_slug: str
-    barcode_id: Optional[str] = None    # if missing, treated as anonymous
-    # Out of TEN, like everything else that touches `reviews`: the Review model
-    # says so, /api/public/reviews enforces it, and the Analyses page halves it
-    # to /5 exactly once for display. This used to cap at 5, so the same
-    # collection held two different scales and a 5/5 was indistinguishable
-    # from a mediocre 5/10.
-    rating: int = Field(..., ge=1, le=10)
-    text: str = ""
-    visit_id: Optional[str] = None
-
-
 class OwnerResponse(BaseModel):
     response_text: str
 
 
-@router.post("/api/customer/reviews")
-def submit_review(req: ReviewSubmit):
-    tenant = _db.tenants.find_one({"slug": req.tenant_slug})
-    if not tenant:
-        raise HTTPException(status_code=404, detail="Tenant not found")
-
-    customer = None
-    if req.barcode_id:
-        customer = _db.customers.find_one({"tenant_id": tenant["id"], "barcode_id": req.barcode_id})
-
-    # Sentiment and topics are what the owner's filters and the Analyses page
-    # read. Writing a review without them would leave a row that no filter can
-    # ever find, so this runs the very same analyser as /api/public/reviews.
-    analysis = {"sentiment": None, "sentiment_score": None,
-                "topics": [], "topic_scores": {}, "language": None}
-    try:
-        import server as core
-        analysis = core.analyze_review_text(req.text or "", req.rating)
-    except Exception as exc:
-        print(f"reviews: sentiment analysis unavailable (non-fatal): {exc}")
-
-    review = {
-        "id": str(uuid.uuid4()),
-        "tenant_id": tenant["id"],
-        "customer_id": customer["id"] if customer else None,
-        "customer_name": customer["name"] if customer else "Anonymous",
-        "rating": req.rating,
-        "text": req.text.strip(),
-        "visit_id": req.visit_id,
-        "sentiment": analysis["sentiment"],
-        "sentiment_score": analysis["sentiment_score"],
-        "topics": analysis["topics"],
-        "topic_scores": analysis["topic_scores"],
-        "language": analysis["language"],
-        "owner_response": None,
-        "owner_responded_at": None,
-        "created_at": datetime.now(timezone.utc),
-    }
-    _db.reviews.insert_one(review)
-    review.pop("_id", None)
-    return {"submitted": True, "review_id": review["id"]}
-
-
-@router.get("/api/customer/reviews/{slug}")
-def public_reviews(slug: str, limit: int = 20):
-    """Public-facing list of reviews for a tenant (anonymized)."""
-    tenant = _db.tenants.find_one({"slug": slug})
-    if not tenant:
-        raise HTTPException(status_code=404, detail="Tenant not found")
-    rows = list(
-        _db.reviews.find({"tenant_id": tenant["id"]}).sort("created_at", -1).limit(limit)
-    )
-    out = []
-    for r in rows:
-        r.pop("_id", None)
-        out.append({
-            "rating": r.get("rating"),
-            "text": r.get("text"),
-            "first_name": (r.get("customer_name") or "Anonymous").split(" ")[0],
-            "owner_response": r.get("owner_response"),
-            "created_at": r.get("created_at"),
-        })
-    return {"reviews": out}
+# NOTE — POST /api/customer/reviews and GET /api/customer/reviews/{slug} are
+# gone (security audit 2026-12-21, user 2026-12-23 « dono band karo »). No page
+# used them: the writer took a card NUMBER alone (printed in its QR, so anyone
+# could review in a client's name) and the list gave every shop's reviews, with
+# first names, to anyone — private feedback included. Reviews are written by
+# POST /api/public/reviews (server.py), from the card's own phone only.
 
 
 # NOTE — GET /api/owner/reviews is NOT defined here.

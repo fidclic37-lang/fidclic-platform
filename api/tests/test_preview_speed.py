@@ -41,11 +41,15 @@ def main():
     print("A dead image link is not waited for twice")
     calls = []
 
-    def dead(url, timeout=None):
+    # the fetch goes through services/safe_fetch (security audit 2026-12-21:
+    # no inside address) — its socket is replaced, its address check passes
+    from services import safe_fetch as SF
+
+    def dead(url, timeout=None, max_bytes=None):
         calls.append((url, timeout))
         raise OSError("timed out")
-    real = urllib.request.urlopen
-    urllib.request.urlopen = dead
+    real, real_ok = SF._open, SF.public_url
+    SF._open, SF.public_url = dead, (lambda u: True)
     try:
         WP._MISSED.clear()
         check("the first try gives nothing", WP._fetch_image("https://dead.example/logo.png") is None)
@@ -57,7 +61,7 @@ def main():
         WP._fetch_image("https://dead.example/logo.png")
         check("after 5 minutes it is tried again (the link may be back)", len(calls) == 2)
     finally:
-        urllib.request.urlopen = real
+        SF._open, SF.public_url = real, real_ok
 
     print("\nOne server builds the images, every server reuses them")
     im = Image.effect_noise((900, 600), 60).convert("RGB")

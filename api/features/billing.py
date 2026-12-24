@@ -267,7 +267,9 @@ async def stripe_webhook(request: Request):
       invoice.paid
       invoice.payment_failed
     """
-    if not is_configured():
+    # An empty signing secret signs nothing: Stripe's check would accept a
+    # payload anyone signed with "" (audit 2026-12-21) — refuse it instead.
+    if not is_configured() or not STRIPE_WEBHOOK_SECRET:
         raise HTTPException(status_code=503, detail="Billing not configured.")
     payload = await request.body()
     sig = request.headers.get("stripe-signature", "")

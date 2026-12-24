@@ -53,14 +53,23 @@ def _tenant(token_data) -> Dict[str, Any]:
 
 
 def _receipt_html(shop: str, r: Dict[str, Any]) -> str:
+    # The owner types the shop's name and the line's label: text, never HTML
+    # (audit 2026-12-21 — a label could carry a link or a form, mailed in
+    # FidClic's name to any address).
+    # text only, never inside an attribute: < > & are enough, ' and " read as is
+    from html import escape as _esc
+
+    def escape(v):
+        return _esc(v, quote=False)
+    shop = escape(str(shop or ""))
     lines = "".join(
-        f"<tr><td style='padding:4px 8px'>{l['label']}</td>"
+        f"<tr><td style='padding:4px 8px'>{escape(str(l['label']))}</td>"
         f"<td style='padding:4px 8px;text-align:right'>{l['amount']:.2f} €</td></tr>"
         for l in r["lines"])
     return f"""
     <div style="font-family:Arial,sans-serif;max-width:420px;margin:auto;color:#1C1917">
       <h2 style="margin-bottom:2px">{shop}</h2>
-      <p style="color:#57534E;margin-top:0">Ticket n° {r['number']} — {r['date'][:10]}</p>
+      <p style="color:#57534E;margin-top:0">Ticket n° {escape(str(r['number']))} — {escape(str(r['date'])[:10])}</p>
       <table style="width:100%;border-collapse:collapse">{lines}</table>
       <hr style="border:none;border-top:1px solid #E7E1D5">
       <table style="width:100%;border-collapse:collapse">

@@ -121,6 +121,23 @@ def _last(tid: str, cid: str, kind: str) -> Optional[datetime]:
 # ---------------------------------------------------------------------------
 # Bienvenue — at sign-up
 # ---------------------------------------------------------------------------
+def _claim_then_credit(tid: str, cust: Dict[str, Any], points: int) -> bool:
+    """The claim first, the points after: the claim's unique index
+    (tenant_id, customer_id) lets only one of two racing requests through, so
+    the points are never credited twice (audit 2026-12-21 — reading « not
+    claimed » and then crediting let both of them in)."""
+    from pymongo.errors import DuplicateKeyError
+    if _db.welcome_bonus_claims.find_one({"tenant_id": tid, "customer_id": cust["id"]}):
+        return False
+    try:
+        _db.welcome_bonus_claims.insert_one({"tenant_id": tid, "customer_id": cust["id"],
+                                             "points": points, "created_at": _now()})
+    except DuplicateKeyError:
+        return False
+    _db.customers.update_one({"id": cust["id"]}, {"$inc": {"points": points}})
+    return True
+
+
 def welcome(tid: str, cust: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The shop's welcome: its message, and its points credited once. Never
     raises — a welcome that cannot be sent must not cost a client its card."""
@@ -131,10 +148,8 @@ def welcome(tid: str, cust: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             return None
         points, message = state["points"], state["message"]
         tenant = _db.tenants.find_one({"id": tid}) or {}
-        if points and not _db.welcome_bonus_claims.find_one({"tenant_id": tid, "customer_id": cust["id"]}):
-            _db.customers.update_one({"id": cust["id"]}, {"$inc": {"points": points}})
-            _db.welcome_bonus_claims.insert_one({"tenant_id": tid, "customer_id": cust["id"],
-                                                 "points": points, "created_at": _now()})
+        if points:
+            _claim_then_credit(tid, cust, points)
         body = _render(message or "Bienvenue chez {business_name} !", cust, tenant, points=points)
         title = _render("Bienvenue chez {business_name} 🎉", cust, tenant)
         _send(tid, cust, "welcome", title, body, points=points)
@@ -151,10 +166,7 @@ def credit_welcome_points(tid: str, cust: Dict[str, Any]) -> int:
         from features.welcome_bonus import welcome_state
         state = welcome_state(tid)
         points = int(state.get("points") or 0) if state.get("active") else 0
-        if points and not _db.welcome_bonus_claims.find_one({"tenant_id": tid, "customer_id": cust["id"]}):
-            _db.customers.update_one({"id": cust["id"]}, {"$inc": {"points": points}})
-            _db.welcome_bonus_claims.insert_one({"tenant_id": tid, "customer_id": cust["id"],
-                                                 "points": points, "created_at": _now()})
+        if points and _claim_then_credit(tid, cust, points):
             return points
     except Exception as exc:
         print(f"auto_messages: welcome points failed ({exc})")

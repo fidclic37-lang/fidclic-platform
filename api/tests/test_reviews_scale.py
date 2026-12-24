@@ -1,7 +1,8 @@
 """
 Reviews — one collection, one scale, one shape.
 
-`reviews` is written by two endpoints and read by four things (the owner's
+`reviews` is written by one endpoint (/api/public/reviews — the old
+/api/customer/reviews writer is gone, security audit 2026-12-21) and read by four things (the owner's
 list and its filters, /api/owner/reviews/stats, the Analyses page's "Avis
 clients" tab, and the admin KPIs). Every one of them assumes a rating out of
 TEN — the Review model says so in its own docstring.
@@ -11,7 +12,7 @@ sentiment and no topics, into that same collection. A 5 from it was
 indistinguishable from a mediocre 5/10, and its rows could not be found by
 any sentiment or topic filter.
 
-This checks the two writers now agree, and that what reads them still adds up.
+This checks the writer keeps the one scale, and that what reads it still adds up.
 Run: /usr/local/bin/python3 api/tests/test_reviews_scale.py
 """
 import datetime as dt
@@ -56,25 +57,26 @@ def main():
 
     # ---- the scale --------------------------------------------------------------------------
     print("\nLa même échelle")
-    ok = R.submit_review(R.ReviewSubmit(tenant_slug="petit-cafe", barcode_id="FT-MARIE01",
-                                        rating=9, text="Excellent café, service rapide",
-                                        visit_id="v1"))
-    check("a 9/10 is accepted", ok["submitted"] is True)
-    row = db.reviews.find_one({"id": ok["review_id"]})
-    check("and stored as 9, not squeezed into five", row["rating"] == 9)
+    import asyncio
+    import httpx
+    from services import card_owner as CO
+    OWN = {"X-Card-Key": CO.key_for("FT-MARIE01")}
+
+    def post(body):
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as ac:
+                return await ac.post("/api/public/reviews", json=body, headers=OWN)
+        return asyncio.new_event_loop().run_until_complete(run())
+
+    r = post({"barcode_id": "FT-MARIE01", "rating": 9, "text": "Excellent café, service rapide", "visit_id": "v1"})
+    check(f"a 9/10 is accepted ({r.status_code})", r.status_code == 200)
+    row = db.reviews.find_one({"customer_id": "c1", "visit_id": "v1"})
+    check("and stored as 9, not squeezed into five", row and row["rating"] == 9)
 
     for bad in (0, 11, -1):
-        try:
-            R.ReviewSubmit(tenant_slug="petit-cafe", rating=bad)
-            refused = False
-        except Exception:
-            refused = True
-        check(f"{bad} is outside the scale and refused", refused)
-    check("10 is inside it", R.ReviewSubmit(tenant_slug="petit-cafe", rating=10).rating == 10)
-
-    check("the other writer uses the same scale",
-          "Rating must be between 1 and 10" in
-          open(os.path.join(os.path.dirname(__file__), "..", "server.py")).read())
+        check(f"{bad} is outside the scale and refused", post({"barcode_id": "FT-MARIE01", "rating": bad}).status_code in (400, 422))
+    check("10 is inside it", post({"barcode_id": "FT-MARIE01", "rating": 10}).status_code == 200)
+    check("the old 1–5 writer is gone", not hasattr(R, "submit_review"))
 
     # ---- the same shape ---------------------------------------------------------------------
     print("\nLa même forme")

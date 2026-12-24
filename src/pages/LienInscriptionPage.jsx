@@ -405,8 +405,11 @@ export default function LienInscriptionPage() {
       <div class="s">${esc(shopName)}</div><h1 class="t">${esc(d.page.title)}</h1>
       <p class="u">Scannez le QR code<br>et profitez d'avantages exclusifs.</p>
       <div class="q"><img src="${data}" alt=""></div><div class="f">${esc(url.replace(/^https?:\/\//, ''))}</div>
-      </div><script>window.onload=function(){setTimeout(function(){window.print()},250)}<\/script></body></html>`);
+      </div></body></html>`);
     w.document.close();
+    // printed from here: the new window shares the page's CSP, which runs no
+    // inline script (2026-12-23); the QR picture is a data: URL, already there
+    setTimeout(() => { try { w.focus(); w.print(); } catch { /* window closed */ } }, 400);
   };
 
   const share = async (kind) => {
