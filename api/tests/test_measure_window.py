@@ -81,6 +81,40 @@ def main():
     check("across the clock change (25 oct.): ends 23:59 Paris winter time",
           e.astimezone(dt.timezone(dt.timedelta(hours=1))).hour == 23 and W.campaign_days({"sent_at": dst, "visible_until": "2026-10-25"}) == 5, e)
 
+    print("\nLe changement d'heure (CI, 2026-12-23 : « 14 jours » au lieu de 15)")
+    def at_utc(*a):
+        return dt.datetime(*a, tzinfo=UTC)
+    # Paris: summer time ends 25 Oct 2026 03:00, starts 28 March 2027 02:00
+    autumn = at_utc(2026, 10, 24, 22, 9)                           # 00:09 on the 25th in Paris
+    spring = at_utc(2027, 3, 20, 22, 30)                           # 23:30 on the 20th in Paris
+    check("autumn, sent 00:09 in Paris: 21 days, not 20", W.campaign_days({"sent_at": autumn}) == 21,
+          W.campaign_days({"sent_at": autumn}))
+    check("spring, sent 23:30 in Paris: 21 days, not 22", W.campaign_days({"sent_at": spring}) == 21,
+          W.campaign_days({"sent_at": spring}))
+    far = {"visible_until": "2027-12-31"}
+    check(f"a long offer across the change: {W.MAX_DAYS} days, both ways",
+          [W.campaign_days({"sent_at": t, **far}) for t in (autumn, spring)] == [W.MAX_DAYS] * 2,
+          [W.campaign_days({"sent_at": t, **far}) for t in (autumn, spring)])
+    keep = W._since
+    W._since = at_utc(2030, 1, 1)
+    check("the old rules: 15 days, both ways", [W.campaign_days({"sent_at": t}) for t in (autumn, spring)] == [15, 15],
+          [W.campaign_days({"sent_at": t}) for t in (autumn, spring)])
+    odd = [t for t in (at_utc(2026, 1, 1) + dt.timedelta(minutes=30 * i) for i in range(48 * 730))
+           if W.campaign_days({"sent_at": t}) != 15]
+    check("every half hour of two years: always 15", not odd, odd[:3])
+    W._since = keep
+    odd = [t for t in (at_utc(2026, 1, 1) + dt.timedelta(minutes=30 * i) for i in range(48 * 730))
+           if W.campaign_days({"sent_at": t}) != 21]
+    check("…and always 21 with the new rules", not odd, odd[:3])
+    check("an end the owner chose stays in calendar days (25 oct. 00:09 → 31 oct. = 6)",
+          W.campaign_days({"sent_at": autumn, "visible_until": "2026-10-31"}) == 6)
+    check("…in spring too (20 mars 23:30 → 28 mars = 8)",
+          W.campaign_days({"sent_at": spring, "visible_until": "2027-03-28"}) == 8)
+    check("the window itself does not move: 21 × 24 h",
+          W.campaign_end({"sent_at": autumn}) - autumn == dt.timedelta(days=21))
+    check("days_between: zero, and an end before the start = 0",
+          W.days_between(autumn, autumn) == 0 and W.days_between(autumn, autumn - dt.timedelta(days=3)) == 0)
+
     print("Un message sans campagne")
     at = sent
     check("a relance with no offer: 21 days", W.message_end(at) == at + dt.timedelta(days=21))
