@@ -11211,6 +11211,9 @@ def get_proactive_alerts(
         if with_copilot and token_data.role == "business_owner" and scope.is_all:
             for _a in _autopilot_alerts(tid, now) + _report_alerts(tid, now):
                 push(_a["severity"], _a["id"], _a["title"], _a["body"], _a.get("metric"), _a.get("action"))
+        elif with_copilot and token_data.role == "business_owner" and scope.single:
+            for _a in _report_alerts(tid, now, scope.single):        # that store's own report (2026-12-25)
+                push(_a["severity"], _a["id"], _a["title"], _a["body"], _a.get("metric"), _a.get("action"))
     except Exception as _e:
         print(f"alerts: autopilot hook failed (non-fatal): {_e}")
 
@@ -11309,6 +11312,20 @@ def get_proactive_alerts_multi_store(
                                         "branch_id": None, "branch_name": None, "scope": "shop"})
         except Exception as _e:
             print(f"alerts: copilot hook failed (non-fatal): {_e}")
+    # The monthly campaign report is one per store: the owner on a store is
+    # told about that store's (user, 2026-12-25).
+    elif token_data.role == "business_owner" and scope.single:
+        try:
+            from features.campaign_report import alerts as _report_alerts
+            _t = datetime.now(timezone.utc)
+            _names = {b.get("id"): b.get("name") for b in branches}
+            for _a in _report_alerts(tid, _t, scope.single):
+                _acts = _alert_actions(_a.get("action"))
+                alerts_combined.append({**_a, "metric": _a.get("metric"), "ts": _t.isoformat(),
+                                        "actions": _acts, "href": _acts[0]["href"] if _acts else None,
+                                        "branch_id": scope.single, "branch_name": _names.get(scope.single), "scope": "branch"})
+        except Exception as _e:
+            print(f"alerts: report hook failed (non-fatal): {_e}")
 
     # Automatisations send by themselves since the redesign (2026-10-11):
     # nothing waits for an OK, so no « à valider » alert any more.

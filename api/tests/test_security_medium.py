@@ -345,10 +345,11 @@ def main():
         _wbm.welcome_state = _orig_state
 
     # ------------------------------------------------------------------
+    # since 2026-12-25 it reads its own store's instead (test_store_campaign_reports)
     print("\n7. The whole shop's campaign report is not a one-store account's")
     month = "2026-11"
     db.campaign_reports.delete_many({"tenant_id": T1})
-    data = {"label": "Novembre 2026", "totals": {"campaigns": 1, "revenue": 10.0}, "campaigns": []}
+    data = {"label": "Novembre 2026", "shop": "SECRET-SIEGE", "totals": {"campaigns": 1, "revenue": 98765.0}, "campaigns": []}
     db.campaign_reports.insert_one({"tenant_id": T1, "month": month, "data": data, "generated_at": datetime.now(timezone.utc)})
     make("mgr@medium.test", "manager", T1, branch_ids=[sids[1]])
     make("admfull@medium.test", "administrateur", T1, branch_ids=list(sids))
@@ -356,11 +357,13 @@ def main():
     check("setup: a one-store manager and an all-stores administrateur sign in", bool(mgr) and bool(admfull))
     for path in ("/api/owner/campaign-reports", f"/api/owner/campaign-reports/{month}",
                  f"/api/owner/campaign-reports/{month}/pdf"):
-        r = http("GET", path, mgr)
-        check(f"the one-store manager is refused {path.split('reports')[1] or '/'} ({r.status_code})",
-              r.status_code == 403 and "toute l" in r.text)
-    check("the owner reads it", http("GET", f"/api/owner/campaign-reports/{month}", owner).status_code == 200)
-    check("an all-stores administrateur reads it", http("GET", f"/api/owner/campaign-reports/{month}", admfull).status_code == 200)
+        for q in ("", "?view=company"):
+            r = http("GET", path + q, mgr)
+            check(f"the one-store manager never sees the shop's {(path.split('reports')[1] or '/') + q} ({r.status_code})",
+                  r.status_code == (403 if q else 200) and b"SECRET-SIEGE" not in r.content and b"98765" not in r.content)
+    whole = f"/api/owner/campaign-reports/{month}?view=company"
+    check("the owner reads it", http("GET", whole, owner).json()["data"]["shop"] == "SECRET-SIEGE")
+    check("an all-stores administrateur does not (the owner's alone)", http("GET", whole, admfull).status_code == 403)
 
     # ------------------------------------------------------------------
     print("\n8. A main-store client is not a one-store administrateur's")

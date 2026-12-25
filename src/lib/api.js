@@ -796,9 +796,10 @@ export const ownerAPI = {
   autopilotSkip: (id) => api.post(`/owner/autopilot/${id}/skip`),
   copilotPreparePlan: () => api.post('/owner/copilot/plan/prepare'),
   // Rapport mensuel des campagnes (features/campaign_report.py).
-  campaignReports: () => api.get('/owner/campaign-reports'),
-  campaignReport: (month) => api.get(`/owner/campaign-reports/${month}`),
-  saveCampaignReportSettings: (body) => api.put('/owner/campaign-reports/settings', body),
+  // `view`: 'company' = « Toute l'entreprise » (the owner's); none = the menu's establishment
+  campaignReports: (view) => api.get('/owner/campaign-reports', { params: view ? { view } : {} }),
+  campaignReport: (month, view) => api.get(`/owner/campaign-reports/${month}`, { params: view ? { view } : {} }),
+  saveCampaignReportSettings: (body, view) => api.put('/owner/campaign-reports/settings', body, { params: view ? { view } : {} }),
   generateCampaignReport: (body) => api.post('/owner/campaign-reports/generate', body || {}),
   composeCampaign: (body) => api.post('/owner/campaigns/compose', body),
   // Clients › « Modifier la fiche » / « Ajuster points / tampons » (features/customer_edit.py)

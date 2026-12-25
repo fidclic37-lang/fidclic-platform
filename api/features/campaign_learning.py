@@ -200,8 +200,10 @@ habit_chance = _habit           # features/temoin: the same habit for « expecte
 
 
 def measure(tid: str, c: Dict[str, Any], at: Optional[datetime] = None,
-            only: Optional[set] = None) -> Optional[Dict[str, Any]]:
-    """{n, came, expected, revenue, effect, mature, day} for one campaign."""
+            only: Optional[set] = None, visits: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """{n, came, expected, revenue, effect, mature, day} for one campaign.
+    `visits`: one establishment's only (store_scope.visit_filter), for the
+    clients back and for the habit they are compared with alike."""
     at = at or _now()
     sent_at = _aware(c.get("sent_at"))
     ids = [i for i in (c.get("recipient_ids") or []) if only is None or i in only]
@@ -215,7 +217,8 @@ def measure(tid: str, c: Dict[str, Any], at: Optional[datetime] = None,
     prior: Dict[str, int] = defaultdict(int)
     came: Dict[str, float] = {}
     for v in _db.visits.find({"tenant_id": tid, "customer_id": {"$in": ids},
-                              "visit_time": {"$gte": sent_at - timedelta(days=HABIT_DAYS), "$lte": end}},
+                              "visit_time": {"$gte": sent_at - timedelta(days=HABIT_DAYS), "$lte": end},
+                              **(visits or {})},
                              {"_id": 0, "customer_id": 1, "visit_time": 1, "amount_paid": 1}):
         t = _aware(v.get("visit_time"))
         cid = v.get("customer_id")
