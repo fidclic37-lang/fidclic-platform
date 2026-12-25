@@ -191,7 +191,15 @@ def _paris_date(t: datetime) -> date:
 
 def days_between(start: datetime, end: datetime) -> int:
     """Paris calendar days from the send's day to the end's day: a campaign
-    sent on the 10th that ends on the 17th lasts 7 days."""
+    sent on the 10th that ends on the 17th lasts 7 days.
+
+    A fixed window (15, 21, 90 × 24 h after the send) is that many days, read
+    as such: across a clock change its end is an hour off on the Paris clock,
+    so near midnight it falls on the next or the previous date and the
+    calendar said 14 or 16 for 15 (CI, 2026-12-23)."""
+    whole, rest = divmod(end - start, timedelta(days=1))
+    if not rest:
+        return max(0, whole)
     return max(0, (_paris_date(end) - _paris_date(start)).days)
 
 
