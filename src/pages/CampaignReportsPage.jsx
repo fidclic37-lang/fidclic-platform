@@ -1,12 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   FileBarChart, Download, Loader2, Lock, Mail, CalendarDays, ArrowLeft, TrendingUp, TrendingDown,
-  Lightbulb, Bot, Info, Clock, RefreshCw,
+  Lightbulb, Bot, Info, Clock, RefreshCw, Store, Building2,
 } from 'lucide-react';
 import api, { ownerAPI } from '../lib/api';
 import { openUpgrade } from '../components/PlanAccess';
 import InfoTip from '../components/InfoTip';
+import { useBranch } from '../contexts/BranchContext';
 
 /**
  * Rapports de vos campagnes — the month's campaigns, measured
@@ -17,6 +18,9 @@ import InfoTip from '../components/InfoTip';
  * emailed. Each report: the month's figures, against the month before, the
  * best and weakest sends, every send, the Autopilot's month, what works here
  * and what to do next. A PDF of it, any time.
+ *
+ * With several establishments (user, 2026-12-25): the report of the one in the
+ * menu; the owner can also open « Toute l'entreprise » (?view=company).
  */
 const nf = (n) => (n ?? 0).toLocaleString('fr-FR', { maximumFractionDigits: 1 });
 const money = (n) => `${(n ?? 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
@@ -67,22 +71,29 @@ function Table({ rows }) {
   );
 }
 
-function Report({ month }) {
+const words = (e, other) => {
+  const d = e?.response?.data?.detail;
+  return (typeof d === 'string' ? d : d?.message) || other;
+};
+
+function Report({ month, view }) {
   const [d, setD] = useState(null);
   const [err, setErr] = useState('');
   const [pdf, setPdf] = useState(false);
   useEffect(() => {
+    let live = true;                     // a slower answer about another store is dropped
     setD(null); setErr('');
-    ownerAPI.campaignReport(month).then(({ data }) => setD(data.data))
-      .catch((e) => setErr(e?.response?.data?.detail || 'Rapport indisponible.'));
-  }, [month]);
+    ownerAPI.campaignReport(month, view).then(({ data }) => { if (live) setD(data.data); })
+      .catch((e) => { if (live) setErr(words(e, 'Rapport indisponible.')); });
+    return () => { live = false; };
+  }, [month, view]);
   const download = async () => {
     setPdf(true);
     try {
-      const { data: blob } = await api.get(`/owner/campaign-reports/${month}/pdf`, { responseType: 'blob' });
+      const { data: blob, headers } = await api.get(`/owner/campaign-reports/${month}/pdf`, { responseType: 'blob', params: view ? { view } : {} });
       const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
       const a = document.createElement('a');
-      a.href = url; a.download = `rapport-campagnes-${month}.pdf`;
+      a.href = url; a.download = /filename="([^"]+)"/.exec(headers?.['content-disposition'] || '')?.[1] || `rapport-campagnes-${month}.pdf`;
       document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
     } catch { setErr("Le PDF n'a pas pu être téléchargé."); }
     finally { setPdf(false); }
@@ -101,7 +112,7 @@ function Report({ month }) {
         <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-[19px] font-extrabold capitalize text-[#0B1C3F]">{d.label}</h2>
-            <p className="text-[12px] text-[#64748B]">Rédigé le {new Date(d.generated_at).toLocaleDateString('fr-FR')} · {d.shop}</p>
+            <p className="text-[12px] text-[#64748B]">Rédigé le {new Date(d.generated_at).toLocaleDateString('fr-FR')} · <span translate="no" className="notranslate">{d.shop}</span></p>
           </div>
           <button type="button" onClick={download} disabled={pdf}
                   className="inline-flex items-center gap-2 rounded-xl bg-[#2F6BFF] px-4 py-2.5 text-[13px] font-semibold text-white hover:bg-[#2559DB] disabled:opacity-60">
@@ -195,15 +206,29 @@ export default function CampaignReportsPage() {
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
-  const load = useCallback(() => ownerAPI.campaignReports().then(({ data }) => setD(data)).catch((e) => setErr(typeof e?.response?.data?.detail === 'string' ? e.response.data.detail : 'Rapports indisponibles.')), []);
-  useEffect(() => { load(); }, [load]);
+  const { branchId, branches } = useBranch();
+  // « Toute l'entreprise » is a choice for the store it was made on: another
+  // store in the menu shows that store's reports.
+  const [company, setCompany] = useState(null);
+  const view = company !== null && company === (branchId || '') ? 'company' : '';
+  const [stamp, setStamp] = useState(0);              // written again: read again
+  const asked = useRef(0);
+  const load = useCallback(() => {
+    const n = ++asked.current;                        // only the last question's answer is shown
+    return ownerAPI.campaignReports(view)
+      .then(({ data }) => { if (n === asked.current) { setD(data); setErr(''); } })
+      .catch((e) => { if (n === asked.current) { setD(null); setErr(words(e, 'Rapports indisponibles.')); } });
+  }, [view]);
+  useEffect(() => { setD(null); load(); }, [load, branchId]);
+  const storeName = (branches || []).find((b) => b.id === branchId)?.name || d?.store?.name || 'Cet établissement';
   // `cg`: the Campagnes canvas and top bar (index.css, main:has(.cg)).
+  if (!d && err) return <div className="cg"><Card><p className="text-[13px] text-[#C0392B]">{err}</p></Card></div>;
   if (!d) return <div className="cg flex min-h-[40vh] items-center justify-center text-[#64748B]"><Loader2 className="animate-spin" /></div>;
 
   const month = params.get('month') || d.reports[0]?.month;
   const save = async (patch) => {
     setBusy('save'); setErr(''); setMsg('');
-    try { const { data } = await ownerAPI.saveCampaignReportSettings({ ...d.settings, ...patch }); setD(data); setMsg('Enregistré.'); }
+    try { const { data } = await ownerAPI.saveCampaignReportSettings({ ...d.settings, ...patch }, view); setD(data); setMsg('Enregistré.'); }
     catch (e) { setErr(e?.response?.data?.detail?.message || e?.response?.data?.detail || "L'enregistrement n'a pas abouti."); }
     finally { setBusy(''); }
   };
@@ -212,6 +237,7 @@ export default function CampaignReportsPage() {
     try {
       const { data } = await ownerAPI.generateCampaignReport({ month: d.last_month });
       await load();
+      setStamp((n) => n + 1);
       setParams({ month: data.month });
       setMsg(`Rapport de ${d.last_month_label} rédigé.`);
     } catch (e) { setErr(e?.response?.data?.detail?.message || e?.response?.data?.detail || 'Le rapport n\'a pas pu être rédigé.'); }
@@ -232,6 +258,21 @@ export default function CampaignReportsPage() {
           </h1>
           <p className="text-[13px] text-[#64748B]">Chaque mois, ce que vos campagnes ont vraiment rapporté — et quoi faire ensuite.</p>
         </div>
+        {d.company_view && branchId ? (
+          <div role="group" aria-label="Rapport de" className="ml-auto inline-flex rounded-xl border border-[#E6EEFB] bg-white p-1" data-testid="report-view">
+            {[['', Store, storeName], ['company', Building2, "Toute l'entreprise"]].map(([k, Icon, name]) => (
+              <button key={k || 'store'} type="button" aria-pressed={view === k} onClick={() => setCompany(k ? (branchId || '') : null)}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-[12.5px] font-semibold ${
+                        view === k ? 'bg-[#EAF1FF] text-[#2F6BFF]' : 'text-[#64748B] hover:text-[#0B1C3F]'}`}>
+                <Icon size={14} /> <span className={k ? '' : 'notranslate max-w-[220px] truncate'} translate={k ? undefined : 'no'}>{name}</span>
+              </button>
+            ))}
+          </div>
+        ) : d.store && (
+          <span className="ml-auto inline-flex items-center gap-1.5 rounded-xl border border-[#E6EEFB] bg-white px-3 py-2 text-[12.5px] font-semibold text-[#0B1C3F]">
+            <Store size={14} className="text-[#2F6BFF]" /> <span translate="no" className="notranslate">{d.store.name}</span>
+          </span>
+        )}
       </header>
 
       {!d.plan_ok ? (
@@ -287,7 +328,7 @@ export default function CampaignReportsPage() {
                   </button>
                 ))}
               </Card>
-              {month && <Report month={month} />}
+              {month && <Report key={`${month}:${view}:${d.store?.id || ''}:${stamp}`} month={month} view={view} />}
             </div>
           ) : (
             <Card>
