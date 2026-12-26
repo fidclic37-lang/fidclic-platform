@@ -250,9 +250,12 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     check("old ticket brought to the new shape", o["v"] == 2 and o["status"] == "nouveau" and o["priority"] == "haute"
           and db.support_messages.find_one({"ticket_id": "old1"})["body"] == "Bonjour, ancien ticket")
     check("…only once", SC._migrate() == 0)
-    r = http("POST", "/api/support/contact", json={"subject": "Question", "message": "Bonjour", "from_email": "owner@atelier.fr"})
+    # the business comes from the sign-in, never from the e-mail typed (2026-12-26: tests/test_support_form_abuse.py)
+    r = http("POST", "/api/support/contact", AC, json={"subject": "Question", "message": "Bonjour"})
     nt = db.support_tickets.find_one({"id": r.json()["ticket_id"]})
-    check("the public form opens a conversation for the right business", nt["tenant_id"] == "ac" and nt["status"] == "nouveau" and nt["source"] == "formulaire")
+    check("the old form opens a conversation for the right business", nt["tenant_id"] == "ac" and nt["status"] == "nouveau" and nt["source"] == "formulaire")
+    r = http("POST", "/api/support/contact", json={"subject": "Question", "message": "Bonjour", "from_email": "owner@atelier.fr"})
+    check("…and for none when nobody is signed in", db.support_tickets.find_one({"id": r.json()["ticket_id"]})["tenant_id"] is None)
 
     print(f"\n{passed} passed, {failed} failed")
     sys.exit(1 if failed else 0)

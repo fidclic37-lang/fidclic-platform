@@ -314,6 +314,7 @@ function Inboxx({ list, tab, setTab, q, setQ, f, setF, fCount, opts, sel, open, 
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-2">
                     <span className={`truncate text-[13.5px] text-[#0B1C3F] ${r.unread ? 'font-bold' : 'font-semibold'}`}>{r.commerce.name}</span>
+                    {r.unverified && <Unverified />}
                   </span>
                   <span className="mt-0.5 flex items-center gap-1.5">
                     <span className="h-3.5 w-[3px] shrink-0 rounded-full" style={{ background: PRIORITY_BAR[r.priority] || '#CBD5E1' }} title={`Priorité ${r.priority_label}`} />
@@ -378,6 +379,7 @@ function Thread({ d, patch, refresh, say, back, openReplies, toggleInfo, navigat
             {t.commerce.sector && <span>{t.commerce.sector}</span>}
             {t.commerce.plan && <span className="inline-flex items-center gap-1 rounded-md bg-[#FFF4DB] px-2 py-0.5 text-[11.5px] font-semibold text-[#B45309]"><Crown size={12} className="text-[#F59E0B]" /> {t.commerce.plan.label}</span>}
             {!t.commerce.id && t.contact && <span>{t.contact}</span>}
+            {t.unverified && <Unverified />}
           </p>
         </div>
         <button type="button" onClick={() => patch({ status: resolved ? 'en_cours' : 'resolu' })}
@@ -403,6 +405,12 @@ function Thread({ d, patch, refresh, say, back, openReplies, toggleInfo, navigat
         <p className="text-center text-[12px] text-[#64748B]">
           <span className="rounded-full bg-[#F4F7FC] px-3 py-1">Objet : <strong className="font-semibold text-[#0B1C3F]">{t.subject}</strong> · {t.category_label} · ouvert le {fullDate(t.created_at)}</span>
         </p>
+        {t.unverified && (
+          <p data-testid="unverified-note" className="flex items-start gap-2 rounded-xl bg-[#FFF7E6] px-3 py-2 text-[12.5px] text-[#92400E]">
+            <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+            <span>Message envoyé sans connexion : le nom et l'e-mail ne sont pas vérifiés. Ne changez rien sur un compte à partir de ce message seul.</span>
+          </p>
+        )}
         {groups.map((g) => (
           <div key={g.day} className="space-y-5">
             <p className="text-center text-[11.5px] font-medium uppercase tracking-[.04em] text-[#94A3B8]">{dayLabel(g.at)}</p>
@@ -543,6 +551,11 @@ function Composer({ d, refresh, say, openReplies }) {
       {!note && <p className="mt-1.5 text-[11.5px] text-[#94A3B8]">Le commerçant reçoit la réponse dans « Besoin d'aide ? » et par email. Ctrl + Entrée pour envoyer.</p>}
     </div>
   );
+}
+
+/* written without signing in: the name and e-mail are only what the sender typed */
+function Unverified() {
+  return <span className="shrink-0 rounded-md bg-[#FFF4DB] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#B45309]">Non vérifié</span>;
 }
 
 /* ------------------------------------------------------------------ commerce panel */

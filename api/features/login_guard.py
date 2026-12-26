@@ -1,5 +1,5 @@
 """
-Two limits against guessing and flooding (audit 2026-12-21, user 2026-12-22):
+Limits against guessing and flooding (audit 2026-12-21, user 2026-12-22):
 
   • a shop's login — owner, administrateur, manager, employé, custom role:
     5 wrong passwords or 2FA codes within an hour → the account is blocked for
@@ -12,11 +12,17 @@ Two limits against guessing and flooding (audit 2026-12-21, user 2026-12-22):
     A shop's wifi carries many real customers, so the number is generous; a
     script making fake cards stops there.
 
-Collections: `login_guard` (one row per e-mail), `signup_guard` (one row per
-shop, address and hour). Both carry `expires_at` for a TTL index.
+  • the public contact form: 5 messages per hour per internet address
+    (user, 2026-12-26), so nobody fills the support inbox.
 
-Not a router: server.login / login_2fa / join_program and auth_reset call it.
+Collections: `login_guard` (one row per e-mail), `signup_guard` (one row per
+shop, address and hour), `contact_guard` (one row per address). All carry
+`expires_at` for a TTL index.
+
+Not a router: server.login / login_2fa / join_program / submit_support_ticket
+and auth_reset call it.
 """
+import ipaddress
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
@@ -27,6 +33,7 @@ MAX_FAILED = 5
 LOCK_MINUTES = 60
 WINDOW_MINUTES = 60
 SIGNUPS_PER_HOUR = 100
+CONTACTS_PER_HOUR = 5
 
 _db = None
 
@@ -39,6 +46,8 @@ def init(db) -> None:
         db.login_guard.create_index("expires_at", expireAfterSeconds=0)
         db.signup_guard.create_index([("tenant_id", 1), ("ip", 1), ("hour", 1)], unique=True)
         db.signup_guard.create_index("expires_at", expireAfterSeconds=0)
+        db.contact_guard.create_index("ip", unique=True)
+        db.contact_guard.create_index("expires_at", expireAfterSeconds=0)
     except Exception as exc:            # noqa: BLE001 — a missing index never stops a login
         print(f"login_guard: indexes not made ({exc})")
 
@@ -164,3 +173,50 @@ def count_signup(tenant_id: str, ip: str) -> None:
                                     upsert=True)
     except Exception as exc:            # noqa: BLE001 — the card is made; counting never undoes it
         print(f"signup_guard: not counted ({exc})")
+
+
+# ---------------------------------------------------------------------------
+# Public contact form
+# ---------------------------------------------------------------------------
+def net_key(ip: Any) -> str:
+    """The address as it is counted. An IPv6 connection owns a whole /64 and can
+    write from any address in it, so the /64 is what counts. No address at all
+    is a bucket of its own: never a way around the limit."""
+    raw = str(ip or "").strip()[:64]
+    try:
+        a = ipaddress.ip_address(raw)
+    except ValueError:
+        return raw or "?"
+    if a.version == 4:
+        return str(a)
+    if a.ipv4_mapped:
+        return str(a.ipv4_mapped)
+    return str(ipaddress.ip_network((a, 64), strict=False))
+
+
+def claim_contact(ip: Any) -> None:
+    """Take one of this address's messages of the hour (which starts at its
+    first one), or raise the 429. Counted in one database step, BEFORE the
+    message is stored: messages sent at the same instant cannot all pass."""
+    if _db is None:
+        return
+    from pymongo import ReturnDocument
+    from pymongo.errors import DuplicateKeyError
+    k, now = net_key(ip), _now()
+    n = 0
+    for _ in range(3):
+        row = _db.contact_guard.find_one_and_update({"ip": k, "until": {"$gt": now}}, {"$inc": {"n": 1}},
+                                                    return_document=ReturnDocument.AFTER)
+        if row:
+            n = int(row.get("n") or 0)
+            break
+        until = now + timedelta(hours=1)
+        try:                            # no hour running: start one
+            _db.contact_guard.update_one({"ip": k, "until": {"$lte": now}},
+                                         {"$set": {"n": 1, "until": until, "expires_at": until + timedelta(hours=1)}}, upsert=True)
+            n = 1
+            break
+        except DuplicateKeyError:       # another message started it at the same instant: count in it
+            continue
+    if not 0 < n <= CONTACTS_PER_HOUR:
+        raise HTTPException(status_code=429, detail="Trop de messages depuis cette connexion. Réessayez dans une heure.")
