@@ -2406,14 +2406,33 @@ class SupportTicketIn(BaseModel):
     tenant_slug: Optional[str] = None
 
 
+async def _form_sender(request: Request) -> Optional[TokenData]:
+    """The signed-in shop account that sends the form, or None. Same accounts
+    as « Mes demandes »; a missing, broken or refused sign-in is simply no
+    sign-in here — the form stays open to everyone."""
+    from features import support_center as SC
+    try:
+        who = await get_current_user_data(request)
+        who = await require_role(SC.MERCHANT)(request=request, token_data=who)
+    except HTTPException:
+        return None
+    return who if who.tenant_id else None
+
+
 @app.post("/api/support/contact")
-def submit_support_ticket(payload: SupportTicketIn):
+def submit_support_ticket(payload: SupportTicketIn, request: Request = None,
+                          sender: Optional[TokenData] = Depends(_form_sender)):
     """The contact form (older entry point, no sign-in needed). Since the
     « Centre de support » (2026-10-01) it opens a conversation like the
     merchant's « Mes demandes » form: stored first, then FidClic's mailbox
-    is told (features/support_center.py)."""
-    from features import support_center as SC
-    subject = (payload.subject or "").strip()
+    is told (features/support_center.py).
+
+    The shop comes from the sign-in only (user, 2026-12-26). It used to be read
+    from the e-mail or slug typed in the form, so anyone could write to FidClic
+    as any shop, and the message showed in that shop's « Mes demandes »."""
+    from features import login_guard as _LG, support_center as SC
+    one_line = lambda v: re.sub(r"[\x00-\x1f\x7f]+", " ", v or "").strip()      # noqa: E731 — these end in e-mail headers
+    subject = one_line(payload.subject)
     message = (payload.message or "").strip()
     if not subject:
         raise HTTPException(status_code=400, detail="Subject is required.")
@@ -2423,19 +2442,18 @@ def submit_support_ticket(payload: SupportTicketIn):
         raise HTTPException(status_code=400, detail="Subject is too long (max 200 chars).")
     if len(message) > 5000:
         raise HTTPException(status_code=400, detail="Message is too long (max 5000 chars).")
-    email = (payload.from_email or "").strip() or None
-    tenant_id = None
-    try:
-        t = db.tenants.find_one({"slug": (payload.tenant_slug or "").strip()}, {"_id": 0, "id": 1}) if (payload.tenant_slug or "").strip() else None
-        if not t and email:
-            u = db.users.find_one({"email": email.lower()}, {"_id": 0, "tenant_id": 1})
-            t = {"id": u["tenant_id"]} if u and u.get("tenant_id") else None
-        tenant_id = (t or {}).get("id")
-    except Exception as e:
-        print(f"[support] tenant lookup failed: {e}")
+    if sender:
+        email, name, tenant_id = sender.email, one_line(payload.from_name)[:120] or None, sender.tenant_id
+    else:
+        email, name, tenant_id = (payload.from_email or "").strip() or None, one_line(payload.from_name) or None, None
+        if email and (len(email) > 254 or not re.fullmatch(r"[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+", email)):
+            raise HTTPException(status_code=400, detail="Adresse e-mail invalide.")
+        if name and len(name) > 120:
+            raise HTTPException(status_code=400, detail="Nom trop long (120 caractères maximum).")
+    _LG.claim_contact(_client_ip(request))          # last: a refused message costs none of the 5
     ticket = SC.new_ticket(tenant_id=tenant_id, subject=subject, body=message, author_type="merchant", author_email=email,
-                           author_name=(payload.from_name or "").strip() or email, source="formulaire", from_email=email,
-                           from_name=(payload.from_name or "").strip() or None)
+                           author_name=name or email, source="formulaire", from_email=email, from_name=name,
+                           verified=bool(sender))
     return {"ok": True, "ticket_id": ticket["id"], "delivered": True}
 
 

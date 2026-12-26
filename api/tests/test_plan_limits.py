@@ -175,8 +175,8 @@ with mongomock.patch(servers=(("localhost", 27017),)):
     print("\nPriority support, caps")
     for ch in ("_support_send_smtp", "_support_send_resend", "_support_send_formsubmit"):   # no real email from a test
         setattr(server, ch, lambda subject, message, ticket: (False, "not_configured"))
-    server.submit_support_ticket(server.SupportTicketIn(subject="Aide", message="Bonjour", from_email="o@ai.fr"))
-    server.submit_support_ticket(server.SupportTicketIn(subject="Aide", message="Bonjour", from_email="o@st.fr"))
+    for who in (AI, ST):                 # signed in: the shop, so its priority, comes from the account (2026-12-26)
+        http("POST", "/api/support/contact", who, json={"subject": "Aide", "message": "Bonjour"})
     from features import support_center as SC
     tk = SC.list_tickets(token_data=ADMIN)["rows"]
     check("Pro AI ticket: haute priorité, listed first, bell alert", tk[0]["priority"] == "haute" and tk[0]["commerce"]["id"] == "ai"

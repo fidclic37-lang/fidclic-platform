@@ -249,7 +249,8 @@ def _notify_team_by_email(ticket: Dict[str, Any], body: str) -> None:
     2026-11-11) — on top of the support inbox, which keeps receiving."""
     from features import team_alerts as TA
     shop = _tenant(ticket.get("tenant_id")).get("name") or ""
-    TA.notify("support", f"Nouvelle demande{(' — ' + shop) if shop else ''} : {ticket.get('subject') or ''}",
+    who = f" — {shop}" if shop else (" (expéditeur non vérifié)" if ticket.get("verified") is False else "")
+    TA.notify("support", f"Nouvelle demande{who} : {ticket.get('subject') or ''}",
               (body or "")[:400], f"/admin/support?ticket={ticket['id']}")
 
 
@@ -262,7 +263,7 @@ def _notify_inbox(ticket: Dict[str, Any], body: str) -> None:
     try:
         import server as core
         legacy = {**ticket, "created_at": _aware(ticket.get("created_at")) or _now(), "tenant_slug": _tenant(ticket.get("tenant_id")).get("slug")}
-        subject = ("[PRIORITAIRE] " if ticket.get("priority") == "haute" else "") + (ticket.get("subject") or "")
+        subject = ("[PRIORITAIRE] " if ticket.get("priority") == "haute" else "") + ("[Expéditeur non vérifié] " if ticket.get("verified") is False else "") + (ticket.get("subject") or "")
         chain = (core._support_send_smtp, core._support_send_resend, core._support_send_formsubmit)
     except Exception:  # noqa: BLE001
         return
@@ -296,9 +297,11 @@ def _take_files(ids: List[str], ticket_id: str, message_id: str, uploader: str, 
 def new_ticket(*, tenant_id: Optional[str], subject: str, body: str, author_type: str, author_email: Optional[str],
                author_name: Optional[str], category: str = "autre", priority: Optional[str] = None, source: str = "plateforme",
                from_email: Optional[str] = None, from_name: Optional[str] = None, attachments: Optional[List[str]] = None,
-               first_kind: str = "message", created_by: Optional[str] = None) -> Dict[str, Any]:
+               first_kind: str = "message", created_by: Optional[str] = None, verified: bool = True) -> Dict[str, Any]:
     """One place that opens a conversation — the merchant's form, the
-    team's « Nouveau ticket » and the old public contact form."""
+    team's « Nouveau ticket » and the old public contact form.
+    `verified=False`: written with no sign-in, so the name and the e-mail are
+    only what the sender typed; the team is told everywhere it reads it."""
     import server as core
     subject, body = (subject or "").strip(), (body or "").strip()
     if not subject:
@@ -322,7 +325,7 @@ def new_ticket(*, tenant_id: Optional[str], subject: str, body: str, author_type
               "created_at": now, "updated_at": now, "last_message_at": now, "last_message_preview": body[:160],
               "last_from": author_type, "unread_team": 0 if team_side else 1,
               "unread_merchant": 1 if team_side and first_kind == "message" else 0, "first_response_at": now if team_side and first_kind == "message" else None,
-              "resolved_at": None, "rating": None}
+              "resolved_at": None, "rating": None, "verified": verified}
     if team_side and first_kind == "note":
         ticket["status"] = "en_cours"
     ticket["pin"] = _pin(ticket)
@@ -338,7 +341,7 @@ def new_ticket(*, tenant_id: Optional[str], subject: str, body: str, author_type
             _email_merchant(ticket, "Nouveau message de l'équipe FidClic", body)
             _alert("reply", f"Nouveau message du support : {subject}", ticket, audience="merchant")
     else:
-        _alert("new", f"Nouvelle demande — {t.get('name') or from_email or 'contact'} : {subject}", ticket)
+        _alert("new", f"Nouvelle demande{'' if verified else ' (expéditeur non vérifié)'} — {t.get('name') or from_email or 'contact'} : {subject}", ticket)
         _notify_inbox(ticket, body)
         _notify_team_by_email(ticket, body)
     return ticket
@@ -397,7 +400,8 @@ def _row(t: Dict[str, Any], team: Dict[str, Dict[str, Any]], tenants: Dict[str, 
             "commerce": {"id": ten.get("id"), "name": ten.get("name") or t.get("tenant_name") or t.get("from_name") or t.get("from_email") or "Contact",
                          "sector": AC._sector(ten.get("sector")) if ten else "", "city": ten.get("city") or "", "logo": logos.get(ten.get("id") or ""),
                          "plan": {"key": key, "label": core.plan_label(key)} if key else None},
-            "contact": t.get("from_email"), "rating": (t.get("rating") or {}).get("stars")}
+            "contact": t.get("from_email"), "rating": (t.get("rating") or {}).get("stars"),
+            "unverified": t.get("verified") is False}               # tickets from before 2026-12-26 have no such field
 
 
 def _filter_query(tab: str = "", q: str = "", status: str = "", priority: str = "", category: str = "", assigned: str = "", tag: str = "",
