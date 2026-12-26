@@ -127,7 +127,7 @@ def main():
                            "total_amount_paid": 80, "created_at": now - dt.timedelta(days=90), "deleted_at": None,
                            "last_visit_date": now - dt.timedelta(days=i % 50)})
         n = 0
-        for d in range(1, 56):
+        for d in range(1, 57):          # the 56 days the average reads: with 55, a Saturday's run missed one Saturday
             at = (now - dt.timedelta(days=d)).replace(hour=10)
             for _ in range(PER.get(at.weekday(), 0)):
                 visits.append({"id": f"{tid}-v{n}", "tenant_id": tid, "customer_id": f"{tid}-c{n % 40}", "visit_time": at,
